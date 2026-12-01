@@ -72,8 +72,10 @@ function phone() {
 	const files = new Map<string, string>();
 	const requests: Array<{ method: string; path: string }> = [];
 	const opened: string[] = [];
+	/** The pages the sign-in view inside the app showed (host.signIn); it stays open until endView(). */
+	const signIns: string[] = [];
+	let endView: ((result: "done" | "closed") => void) | null = null;
 	const front = new Set<() => void>();
-	let browserTick: (() => void) | null = null;
 	const server = {
 		offline: false,
 		wallet: anonymous as WalletBody,
@@ -115,10 +117,13 @@ function phone() {
 			files.delete(name);
 			return true;
 		},
+		signIn({ url }) {
+			signIns.push(url);
+			return new Promise<"done" | "closed">((resolve) => (endView = resolve));
+		},
 		async openUrl({ url }) {
 			opened.push(url);
 		},
-		async closeBrowser() {},
 		async finishSelfTest() {},
 		onForeground(listener) {
 			front.add(listener);
@@ -129,20 +134,14 @@ function phone() {
 		onBackground() {
 			return () => {};
 		},
-		onBrowserTick(listener) {
-			browserTick = listener;
-			return () => {
-				browserTick = null;
-			};
-		},
 		async showFirstRun() {},
 	};
 	const wallets = () => requests.filter((r) => r.path.endsWith("/wallet")).length;
-	return { host, files, requests, opened, server, wallets, comeToFront: () => [...front].forEach((l) => l()), browserTick: () => browserTick?.() };
+	return { host, files, requests, opened, signIns, server, wallets, comeToFront: () => [...front].forEach((l) => l()), endView: (r: "done" | "closed") => endView?.(r) };
 }
 
 /** A gate UI that never answers (the gate must not show a screen in these cases). */
-const noScreen = { show: () => new Promise<never>(() => {}), openUrl: () => undefined };
+const noScreen = { show: () => new Promise<never>(() => {}), signIn: () => new Promise<never>(() => {}) };
 
 /** A phone that signed in on an earlier run (its key file has claimed_at). */
 async function signedInBefore() {
@@ -225,7 +224,7 @@ describe("item 5: after Sign out the gate shows at once (no blank Loading… scr
 	it("showGateAfterSignOut draws the sign-in screen before anything waits, then runs the gate, then shows the app again", () => {
 		const ui = code("apps/mobile/src/publik/gate-ui.ts");
 		const fn = ui.slice(ui.indexOf("export async function showGateAfterSignOut()"));
-		const draw = fn.indexOf('domGateUI(layer, (url) => open(url), gateScreen("sign_in", null))');
+		const draw = fn.indexOf('domGateUI(layer, (url) => view(url), gateScreen("sign_in", null))');
 		expect(draw).toBeGreaterThan(0);
 		// No await (and no "Loading…") before the sign-in screen is drawn.
 		expect(fn.slice(0, draw)).not.toContain("await");
@@ -238,7 +237,7 @@ describe("item 5: after Sign out the gate shows at once (no blank Loading… scr
 		expect(fn.indexOf('app?.removeAttribute("inert");')).toBeGreaterThan(fn.indexOf("await startPublik(ui, host);"));
 	});
 
-	it("the first screen shows at once; a tap on it opens publik's page as soon as the new key is there; the sign-in ends the gate", async () => {
+	it("the first screen shows at once; a tap on it shows the sign-in view (no browser) as soon as the new key is there; the sign-in ends the gate", async () => {
 		await withFakeDocument(async () => {
 			const { domGateUI } = (await import("../src/publik/gate-ui")) as GateUiModule;
 			const p = await signedInBefore();
@@ -251,7 +250,7 @@ describe("item 5: after Sign out the gate shows at once (no blank Loading… scr
 			p.server.hold = new Promise<void>((resolve) => (answer = resolve));
 			p.server.wallet = anonymous;
 			const layer = new FakeElement("div");
-			const ui = domGateUI(layer as unknown as HTMLElement, (url) => void p.host.openUrl({ url }), gate.gateScreen("sign_in", null));
+			const ui = domGateUI(layer as unknown as HTMLElement, (url) => p.host.signIn({ url }), gate.gateScreen("sign_in", null));
 			// At once: the sign-in screen with its button, before any request.
 			const screen = layer.find((el) => el.dataset.screen === "sign_in");
 			expect(screen).not.toBeNull();
@@ -262,21 +261,20 @@ describe("item 5: after Sign out the gate shows at once (no blank Loading… scr
 			const done = gate.startPublik(ui, p.host, "required");
 			button!.click(); // the person taps before publik answers
 			await tick(30);
-			expect(p.opened).toEqual([]);
+			expect(p.signIns).toEqual([]);
 			answer();
 			p.server.hold = null;
-			for (let i = 0; i < 50 && p.opened.length === 0; i++) await tick(5);
-			expect(p.opened).toEqual([`${ORIGIN}/claim/abc?in_app=1`]);
-			// The gate waits for the sign-in on the publik page.
-			for (let i = 0; i < 50 && !layer.find((el) => el.className === "kc-publik-gate__note" && el.textContent !== ""); i++) await tick(5);
-			expect(layer.find((el) => el.className === "kc-publik-gate__note")?.textContent).toBe("Waiting for you to sign in on the publik page.");
+			for (let i = 0; i < 50 && p.signIns.length === 0; i++) await tick(5);
+			expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc`]);
+			expect(p.opened).toEqual([]); // no browser
+			// The person signs in inside the view; the page reaches /embed/done and the view closes.
 			p.server.wallet = claimed;
 			let passed = false;
 			void done.then(() => (passed = true));
-			for (let i = 0; i < 50 && !passed; i++) {
-				p.browserTick();
-				await tick(5);
-			}
+			await tick(20);
+			expect(passed).toBe(false); // the gate does not pass while the view is open
+			p.endView("done");
+			for (let i = 0; i < 50 && !passed; i++) await tick(5);
 			expect(passed).toBe(true);
 			expect(gate.getStatus()).toMatchObject({ signedIn: true, handle: "mann", offline: false });
 		});

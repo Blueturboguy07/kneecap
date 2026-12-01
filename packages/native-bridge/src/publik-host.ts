@@ -12,18 +12,26 @@
  * - readFile()/writeFile()/removeFile(): the publik folder of this app
  *   (iOS: Application Support/publik, not backed up; Android:
  *   noBackupFilesDir/publik). Only the three names below. Mode 0600.
- * - openUrl(): SFSafariViewController on iOS, a Custom Tab on Android.
+ * - signIn(): Sign in with publik INSIDE the app. publik's sign-in page
+ *   (/embed/claim/<code>) shows in a full-screen web view of the app's own
+ *   (iOS: WKWebView, Android: WebView), never in a browser. The view keeps
+ *   nothing (no cookie or session of publik stays on the phone), loads only
+ *   https pages, never hands a URL to another app, and loads a link that asks
+ *   for a new window in the same view. It resolves "done" when the page
+ *   reaches /embed/done and "closed" when the person taps Close (or the
+ *   Android back button).
+ * - openUrl(): Settings pages only (Help and support, Privacy policy, Delete
+ *   account, a license's source): SFSafariViewController on iOS, a Custom Tab
+ *   on Android. The sign-in never uses it.
  * - launch(): the app version, the device, and the launch settings
  *   (iOS: environment or `-NAME value` launch arguments; Android: intent
  *   extras). Only the names in PUBLIK_LAUNCH_SETTINGS are read.
  * - finishSelfTest(): prints the self-test line to stdout (iOS) or logcat
  *   (Android, tag "publik"), then ends the app.
  * - onForeground(): the app came back to the front, or the in-app browser
- *   closed. onBackground(): the app went to the background (Capacitor's
- *   document `pause` event, or the page became hidden). Usage counting stops
- *   its 30-minute timer there. onBrowserTick(): every 3 s while the in-app
- *   browser is open (a native timer), so the wallet poll does not stall when
- *   the browser covers the web view.
+ *   (a Settings page) closed. onBackground(): the app went to the background
+ *   (Capacitor's document `pause` event, or the page became hidden). Usage
+ *   counting stops its 30-minute timer there.
  * - showFirstRun(): kneecap's native first-run screen, once per install.
  *   It is here, not in NativeBridge, because the gate decides when it shows:
  *   after "Sign in with publik" (with PUBLIK_GATE_MODE=required the gate is
@@ -64,6 +72,9 @@ export interface PublikLaunch {
 	settings: Partial<Record<PublikLaunchSetting, string>>;
 }
 
+/** How the sign-in view ended: the page reached /embed/done, or the person closed the view. */
+export type SignInViewResult = "done" | "closed";
+
 export interface PublikRequest {
 	method: "GET" | "POST";
 	url: string;
@@ -82,18 +93,18 @@ export interface PublikHost {
 	writeFile(args: { name: PublikFileName; text: string; exclusive?: boolean }): Promise<boolean>;
 	/** Deletes the file. Resolves true when it is gone (also when it was never there). */
 	removeFile(args: { name: PublikFileName }): Promise<boolean>;
+	/**
+	 * Sign in with publik inside the app: `url` (publik's /embed/claim/<code>) in a full-screen web view of the
+	 * app. No browser opens. "done": the page reached /embed/done. "closed": the person closed the view.
+	 */
+	signIn(args: { url: string }): Promise<SignInViewResult>;
+	/** A Settings page in the in-app browser (never the sign-in). */
 	openUrl(args: { url: string }): Promise<void>;
-	closeBrowser(): Promise<void>;
 	finishSelfTest(args: { line: string }): Promise<void>;
 	/** Returns the function that stops the listener. */
 	onForeground(listener: () => void): () => void;
 	/** The app went to the background. Returns the function that stops the listener. */
 	onBackground(listener: () => void): () => void;
-	/**
-	 * Every 3 s while the in-app browser (openUrl) is open, from the native side: the web view's own timers
-	 * can stall while the browser covers the app. Returns the function that stops the listener.
-	 */
-	onBrowserTick(listener: () => void): () => void;
 	/** Shows the native first-run screen if this install has not seen it; resolves when it closes. */
 	showFirstRun(): Promise<void>;
 }
@@ -108,11 +119,11 @@ interface PublikGatePluginSpec {
 	readFile(args: { name: string }): Promise<{ text?: string }>;
 	writeFile(args: { name: string; text: string; exclusive: boolean }): Promise<{ written: boolean }>;
 	removeFile(args: { name: string }): Promise<{ removed: boolean }>;
+	openSignIn(args: { url: string }): Promise<{ result?: string }>;
 	openBrowser(args: { url: string }): Promise<void>;
-	closeBrowser(): Promise<void>;
 	finishSelfTest(args: { line: string }): Promise<void>;
 	showFirstRun(): Promise<void>;
-	addListener(eventName: "foreground" | "browserTick", listenerFunc: () => void): Promise<PluginListenerHandle>;
+	addListener(eventName: "foreground", listenerFunc: () => void): Promise<PluginListenerHandle>;
 }
 
 const PublikGatePlugin = registerPlugin<PublikGatePluginSpec>("PublikGate");
@@ -203,11 +214,12 @@ function createNativeHost(platform: "ios" | "android"): PublikHost {
 			const { removed } = await PublikGatePlugin.removeFile({ name });
 			return removed;
 		},
+		async signIn({ url }) {
+			const { result } = await PublikGatePlugin.openSignIn({ url });
+			return result === "done" ? "done" : "closed";
+		},
 		async openUrl({ url }) {
 			await PublikGatePlugin.openBrowser({ url });
-		},
-		async closeBrowser() {
-			await PublikGatePlugin.closeBrowser();
 		},
 		async finishSelfTest({ line }) {
 			await PublikGatePlugin.finishSelfTest({ line });
@@ -229,25 +241,51 @@ function createNativeHost(platform: "ios" | "android"): PublikHost {
 		onBackground(listener) {
 			return onDocumentBackground(listener);
 		},
-		onBrowserTick(listener) {
-			let handle: PluginListenerHandle | null = null;
-			let stopped = false;
-			void PublikGatePlugin.addListener("browserTick", listener).then((h) => {
-				if (stopped) void h.remove();
-				else handle = h;
-			});
-			return () => {
-				stopped = true;
-				if (handle) void handle.remove();
-			};
-		},
 		async showFirstRun() {
 			await PublikGatePlugin.showFirstRun();
 		},
 	};
 }
 
-/** The Vite preview in a plain browser: fetch, localStorage, a new tab. Not a shipped surface. */
+/**
+ * The Vite preview: the sign-in page in a frame over the page (publik lets /embed/ be framed). The page posts
+ * { source: "publik", type: "done" } to its host at the end, and { type: "close" } for its own close link.
+ */
+function webSignIn(url: string): Promise<SignInViewResult> {
+	return new Promise((resolve) => {
+		const layer = document.createElement("div");
+		layer.style.cssText =
+			"position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;background:#ffffff;";
+		const close = document.createElement("button");
+		close.type = "button";
+		close.textContent = "Close";
+		close.style.cssText =
+			"align-self:flex-end;margin:8px;padding:12px;font-size:16px;font-weight:600;color:#000000;background:none;border:0;";
+		const frame = document.createElement("iframe");
+		frame.title = "Sign in with publik";
+		frame.src = url;
+		frame.style.cssText = "flex:1;width:100%;border:0;";
+		const origin = new URL(url).origin;
+		const end = (result: SignInViewResult) => {
+			window.removeEventListener("message", onMessage);
+			layer.remove();
+			resolve(result);
+		};
+		const onMessage = (event: MessageEvent) => {
+			if (event.origin !== origin || event.source !== frame.contentWindow) return;
+			const data = event.data as { source?: unknown; type?: unknown } | null;
+			if (!data || data.source !== "publik") return;
+			if (data.type === "done") end("done");
+			else if (data.type === "close") end("closed");
+		};
+		window.addEventListener("message", onMessage);
+		close.addEventListener("click", () => end("closed"));
+		layer.append(close, frame);
+		document.body.append(layer);
+	});
+}
+
+/** The Vite preview in a plain browser: fetch, localStorage, a frame for the sign-in, a new tab for a Settings page. Not a shipped surface. */
 function createWebHost(): PublikHost {
 	const storageKey = (name: string) => `publik:${name}`;
 	return {
@@ -282,10 +320,12 @@ function createWebHost(): PublikHost {
 				return false;
 			}
 		},
+		signIn({ url }) {
+			return webSignIn(url);
+		},
 		async openUrl({ url }) {
 			window.open(url, "_blank", "noopener");
 		},
-		async closeBrowser() {},
 		async finishSelfTest({ line }) {
 			console.log(line);
 		},
@@ -294,9 +334,6 @@ function createWebHost(): PublikHost {
 		},
 		onBackground(listener) {
 			return onDocumentBackground(listener);
-		},
-		onBrowserTick() {
-			return () => {}; // the browser preview opens a new tab: its own timers keep running
 		},
 		async showFirstRun() {}, // the browser preview has no native first-run screen
 	};

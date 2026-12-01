@@ -287,14 +287,22 @@ describe("HIGH 1: both native exporters place positions in the size the EDL name
 	});
 });
 
-describe("1.0.8: one version everywhere", () => {
-	it("iOS, Android and the publik gate say 1.0.8, build 10", () => {
+describe("1.0.8 and later: one version everywhere", () => {
+	// Each release pins its own number in its own test (1.0.10: embedded-signin.test.ts). Here: 1.0.8 or later,
+	// build 10 or later, the same in iOS, Android and the publik gate.
+	it("iOS, Android and the publik gate say the same version (1.0.8 or later) and build (10 or later)", () => {
 		const pbx = raw("apps/mobile/ios/App/App.xcodeproj/project.pbxproj");
-		expect([...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1])).toEqual(["1.0.8", "1.0.8"]);
-		expect([...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1])).toEqual(["10", "10"]);
+		const marketing = [...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1]!);
+		const builds = [...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1]!);
+		expect(marketing).toHaveLength(2);
+		expect(new Set(marketing).size).toBe(1);
+		expect(new Set(builds).size).toBe(1);
+		const [major, minor, patch] = marketing[0]!.split(".").map(Number);
+		expect(major! * 1_000_000 + minor! * 1_000 + patch!).toBeGreaterThanOrEqual(1_000_008);
+		expect(Number(builds[0])).toBeGreaterThanOrEqual(10);
 		const gradle = raw("apps/mobile/android/app/build.gradle");
-		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("10");
-		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe("1.0.8");
-		expect(raw("apps/mobile/src/publik/publik.ts")).toContain('export const APP_VERSION = "1.0.8";');
+		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe(builds[0]);
+		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe(marketing[0]);
+		expect(raw("apps/mobile/src/publik/publik.ts")).toContain(`export const APP_VERSION = "${marketing[0]}";`);
 	});
 });
