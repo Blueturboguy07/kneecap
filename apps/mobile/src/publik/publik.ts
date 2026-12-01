@@ -672,11 +672,18 @@ export async function deletePublikData(): Promise<void> {
   await forget([CREDENTIAL_FILE, "telemetry.json"]);
 }
 
-/** Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensureSignedIn() print this line and end the app. */
+/**
+ * Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensureSignedIn() print this line and end the app.
+ * It also checks that publik's answer gives the sign-in view a page it accepts (/embed/claim/<code>).
+ */
 export async function selfTest(): Promise<string> {
   try {
-    const r = await readWallet((await provision()).key);
+    const c = await provision();
+    const r = await readWallet(c.key);
     if (!r.wallet) throw new Error(r.message ?? `GET /wallet answered ${r.status}`);
+    if (r.wallet.claim_state !== "claimed" && !embedUrlFor(r.wallet.embed_url ?? c.embed_url, r.wallet.claim_url ?? c.claim_url)) {
+      throw new Error(NO_SIGN_IN_LINK);
+    }
     return `publik self-test: ok ${APP_SLUG} ${appVersion()}`;
   } catch (e) {
     return `publik self-test: failed: ${e instanceof Unreachable ? NOT_REACHABLE : e instanceof Error ? e.message : String(e)}`;

@@ -305,6 +305,11 @@ describe("the publik gate on a phone", () => {
 		expect((await run((p) => (p.server.walletStatus = 403))).selfTest).toEqual(["publik self-test: failed: This key is not valid."]);
 		expect((await run((p) => (p.server.offline = true))).selfTest).toEqual(["publik self-test: failed: publik is not reachable. Check your connection."]);
 		expect((await run((p) => (p.server.installsStatus = 401))).selfTest).toEqual(["publik self-test: failed: This app token is not valid."]);
+		// 1.0.10: the answer must give the sign-in view publik's /embed/claim/<code> page.
+		expect((await run((p) => (p.server.claimUrl = false))).selfTest).toEqual(["publik self-test: failed: publik sent no sign-in link. Try again."]);
+		expect((await run((p) => (p.server.claimUrl = "https://publik.example.net/claim/abc"))).selfTest).toEqual(["publik self-test: failed: publik sent no sign-in link. Try again."]);
+		expect((await run((p) => (p.server.embedUrl = `${ORIGIN}/embed/claim/XYZ`))).selfTest).toEqual(["publik self-test: ok kneecap 1.0.1"]);
+		expect((await run((p) => ((p.server.claimUrl = false), (p.server.wallets = [claimed])))).selfTest).toEqual(["publik self-test: ok kneecap 1.0.1"]);
 	});
 });
 
