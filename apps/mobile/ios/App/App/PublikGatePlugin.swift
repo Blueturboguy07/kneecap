@@ -3,9 +3,10 @@ import Capacitor
 import SafariServices
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Sign in with publik: the iOS half of `packages/native-bridge/src/publik-host.ts`.
-/// The gate itself (the screens, the 3-second wallet poll, usage counting) is
+/// The gate itself (the screens, the wallet checks, usage counting) is
 /// TypeScript: `apps/mobile/src/publik/publik.ts`. This plugin gives it:
 ///   - `launchInfo`: the app version, the device, and the launch settings
 ///     (environment, else `-NAME value` launch arguments) named in `settingNames`.
@@ -13,12 +14,14 @@ import UIKit
 ///     Swift condition PUBLIK_TEST_HOOKS, reads it;
 ///   - `readFile` / `writeFile` / `removeFile`: `Application Support/publik/<name>`, mode 0600,
 ///     not backed up, for three names only (the credential, the install ID, the opt-out);
-///   - `openBrowser` / `closeBrowser`: the sign-in page in an SFSafariViewController;
+///   - `openSignIn`: Sign in with publik INSIDE the app. publik's sign-in page (/embed/claim/<code>)
+///     in a full-screen WKWebView of the app (`PublikSignInViewController`, below). No browser and no
+///     Safari sheet opens. It resolves `{ result: "done" }` when the page reaches /embed/done and
+///     `{ result: "closed" }` when the person taps Close;
+///   - `openBrowser`: a Settings page (Help and support, Privacy policy, Delete account, a license's
+///     source) in an SFSafariViewController. The sign-in never uses it;
 ///   - `finishSelfTest`: prints the self-test line to stdout, then ends the app;
-///   - the `foreground` event: the app became active, or the browser closed;
-///   - the `browserTick` event: every 3 s while the browser is open. The web view's own timers can
-///     stall while the browser covers it; the tick keeps the 3-second wallet poll going, so the
-///     browser closes within seconds of the sign-in;
+///   - the `foreground` event: the app became active, or the Settings browser closed;
 ///   - `showFirstRun`: kneecap's first-run screen (FirstRunView.swift), once per install. The
 ///     web app calls it AFTER the gate, so "Sign in with publik" is the first screen of a new
 ///     install (PUBLIK_GATE_MODE=required).
@@ -33,8 +36,8 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         CAPPluginMethod(name: "readFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "writeFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "removeFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openSignIn", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openBrowser", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "closeBrowser", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "finishSelfTest", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showFirstRun", returnType: CAPPluginReturnPromise),
     ]
@@ -65,6 +68,7 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
 
     private var activeObserver: NSObjectProtocol?
     private weak var browser: SFSafariViewController?
+    private weak var signInView: PublikSignInViewController?
 
     override public func load() {
         activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -138,7 +142,26 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         call.resolve(["removed": !FileManager.default.fileExists(atPath: url.path)])
     }
 
-    // MARK: browser
+    // MARK: sign-in inside the app
+
+    @objc func openSignIn(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url"), let url = URL(string: raw), PublikEmbed.isClaim(url) else {
+            return call.reject("publik: not publik's sign-in page.")
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let root = self.bridge?.viewController else { return call.reject("publik: the app is not ready.") }
+            self.signInView?.finish(.closed) // one sign-in view at a time
+            let view = PublikSignInViewController(url: url) { result in
+                call.resolve(["result": result.rawValue])
+            }
+            self.signInView = view
+            var top = root
+            while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+            top.present(view, animated: true)
+        }
+    }
+
+    // MARK: Settings pages (never the sign-in)
 
     @objc func openBrowser(_ call: CAPPluginCall) {
         guard let raw = call.getString("url"), let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
@@ -154,41 +177,13 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
             safari.modalPresentationStyle = .overFullScreen
             self.browser = safari
             presenter.present(safari, animated: true)
-            self.startBrowserTicks()
-            call.resolve()
-        }
-    }
-
-    @objc func closeBrowser(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { [weak self] in
-            self?.stopBrowserTicks()
-            if let browser = self?.browser, browser.presentingViewController != nil { browser.dismiss(animated: true) }
-            self?.browser = nil
             call.resolve()
         }
     }
 
     public func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
-        stopBrowserTicks()
         browser = nil
         notifyListeners("foreground", data: [:])
-    }
-
-    /// The 3-second tick while the browser is open (main run loop, common modes: it fires during scrolling too).
-    private var browserTicks: Timer?
-
-    private func startBrowserTicks() {
-        stopBrowserTicks()
-        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
-            self?.notifyListeners("browserTick", data: [:])
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        browserTicks = timer
-    }
-
-    private func stopBrowserTicks() {
-        browserTicks?.invalidate()
-        browserTicks = nil
     }
 
     // MARK: first-run screen
@@ -209,7 +204,7 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         }
     }
 
-    /// Presents over the bridge, after the sign-in browser (if any) has gone; it is closing when the gate passes.
+    /// Presents over the bridge, after the sign-in view (if any) has gone: it closes before the gate passes.
     private func present(_ controller: UIHostingController<FirstRunView>, attempt: Int) {
         guard let root = bridge?.viewController else { controller.rootView.onFinish(); return }
         if root.presentedViewController != nil && attempt < 20 {
@@ -229,5 +224,209 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         NSLog("%@", line)
         call.resolve()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { exit(0) }
+    }
+}
+
+/// The addresses of the sign-in inside the app (the same checks as isEmbedClaimUrl / isEmbedDoneUrl in
+/// apps/mobile/src/publik/publik.ts).
+enum PublikEmbed {
+    static let host = "publikhq.com"
+
+    /// The page the view may start on: https://publikhq.com/embed/claim/<code>.
+    static func isClaim(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == host && url.user == nil && url.password == nil
+            && url.port == nil && url.path.hasPrefix("/embed/claim/") && url.path.count > "/embed/claim/".count
+    }
+
+    /// The last page of the sign-in: https://publikhq.com/embed/done, or a path under it.
+    static func isDone(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", url.host?.lowercased() == host, url.port == nil else { return false }
+        return url.path == "/embed/done" || url.path.hasPrefix("/embed/done/")
+    }
+}
+
+/// Sign in with publik inside the app: publik's /embed/claim/<code> page in a full-screen WKWebView.
+/// The rules (the same as publikhq.com/sdk/publik.rn.md, PublikSignIn.tsx):
+///   - no browser opens: the view never gives a URL to another app (no UIApplication.open, no Safari
+///     sheet). A link that asks for a new window loads in this same view;
+///   - https only: every other address (mailto:, tel:, an app's own scheme) goes nowhere;
+///   - it keeps nothing: a website data store in memory only, so no cookie or session of publik stays
+///     on the phone after the view closes;
+///   - it ends with `.done` when the page reaches https://publikhq.com/embed/done (or a path under it),
+///     and with `.closed` when the person taps Close. The gate then reads GET /wallet again.
+final class PublikSignInViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+    enum Result: String { case done, closed }
+
+    private let startURL: URL
+    private var onEnd: ((Result) -> Void)?
+    private var webView: WKWebView?
+    private var urlObservation: NSKeyValueObservation?
+    /// The page asked for /embed/done: the sign-in is over, also when that page then fails to load.
+    private var reachedDone = false
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let message = UILabel()
+
+    init(url: URL, onEnd: @escaping (Result) -> Void) {
+        startURL = url
+        self.onEnd = onEnd
+        super.init(nibName: nil, bundle: nil)
+        // Over the app, not instead of it: the app's own web view stays in the window.
+        modalPresentationStyle = .overFullScreen
+        modalPresentationCapturesStatusBarAppearance = true
+        isModalInPresentation = true
+        overrideUserInterfaceStyle = .light // publik's page is light
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .white
+        view.accessibilityIdentifier = "publik-sign-in"
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent() // in memory only: nothing stays after the view closes
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.dataDetectorTypes = [] // no phone number or address turns into a link to another app
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsLinkPreview = false // no long-press preview with "Open in Safari"
+        web.isOpaque = false
+        web.backgroundColor = .white
+        web.accessibilityIdentifier = "publik-sign-in-page"
+        web.translatesAutoresizingMaskIntoConstraints = false
+        webView = web
+
+        let close = UIButton(type: .system)
+        close.setTitle("Close", for: .normal)
+        close.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        close.tintColor = .black
+        close.accessibilityIdentifier = "publik-sign-in-close"
+        close.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        close.translatesAutoresizingMaskIntoConstraints = false
+
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        message.text = "publik is not reachable. Check your connection, then tap Close and try again."
+        message.textColor = .darkGray
+        message.font = .preferredFont(forTextStyle: .body)
+        message.adjustsFontForContentSizeCategory = true
+        message.numberOfLines = 0
+        message.textAlignment = .center
+        message.isHidden = true
+        message.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(web)
+        view.addSubview(close)
+        view.addSubview(spinner)
+        view.addSubview(message)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: safe.topAnchor),
+            close.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
+            close.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            close.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
+            web.topAnchor.constraint(equalTo: close.bottomAnchor),
+            web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            spinner.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: web.centerYAnchor),
+            message.centerYAnchor.constraint(equalTo: web.centerYAnchor),
+            message.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 24),
+            message.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -24),
+        ])
+
+        // A page that moves to /embed/done without a new load (history.pushState) ends the view too.
+        urlObservation = web.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            DispatchQueue.main.async {
+                guard let self, !webView.isLoading, PublikEmbed.isDone(webView.url) else { return }
+                self.finish(.done)
+            }
+        }
+        spinner.startAnimating()
+        web.load(URLRequest(url: startURL))
+    }
+
+    @objc private func closeTapped() { finish(.closed) }
+
+    /// Closes the view and reports how it ended, once.
+    func finish(_ result: Result) {
+        guard let onEnd else { return }
+        self.onEnd = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
+        if let web = webView {
+            web.stopLoading()
+            web.navigationDelegate = nil
+            web.uiDelegate = nil
+        }
+        if let presenter = presentingViewController {
+            presenter.dismiss(animated: true) { onEnd(result) }
+        } else {
+            onEnd(result)
+        }
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        let scheme = url.scheme?.lowercased() ?? ""
+        let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if scheme == "https" {
+            if mainFrame && PublikEmbed.isDone(url) { reachedDone = true }
+            return decisionHandler(.allow)
+        }
+        // A frame inside the page may start empty (about:blank). Nothing else that is not https loads,
+        // and nothing is handed to another app.
+        if !mainFrame && scheme == "about" { return decisionHandler(.allow) }
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        message.isHidden = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        spinner.stopAnimating()
+        if reachedDone || PublikEmbed.isDone(webView.url) { finish(.done) }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        failed(error)
+    }
+
+    private func failed(_ error: Error) {
+        spinner.stopAnimating()
+        if reachedDone { return finish(.done) } // the sign-in is over; the gate asks publik
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return } // a load we cancelled
+        if e.domain == "WebKitErrorDomain" && e.code == 102 { return } // "frame load interrupted" (a cancelled policy)
+        message.isHidden = false
+    }
+
+    /// The page's process ended (memory): load the sign-in again rather than show an empty view.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard onEnd != nil else { return }
+        webView.load(URLRequest(url: startURL))
+    }
+
+    // MARK: WKUIDelegate
+
+    /// A link or script that asks for a new window: the page loads in this same view, never in a browser.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, url.scheme?.lowercased() == "https" {
+            webView.load(navigationAction.request)
+        }
+        return nil
     }
 }

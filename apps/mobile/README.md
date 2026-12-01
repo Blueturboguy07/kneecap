@@ -100,18 +100,20 @@ only), then `showFirstRun()` asks the native side to show the first-run
 screen (`FirstRunView.swift` / `FirstRunActivity.java`, once per install),
 then the editor opens. The editor waits at most 1.5 s for `showFirstRun()`
 (`src/main.ts`), so a first-run screen that does not answer cannot block it.
-When the gate passes while the sign-in page is still open, `closeBrowser()`
-brings the app back in front (iOS: dismiss; Android: MainActivity with
-`CLEAR_TOP | SINGLE_TOP`).
 
-- **Sign in with publik** opens the sign-in page in the in-app browser
-  (SFSafariViewController / a Custom Tab): the server's `claim_url` with
-  `in_app=1` added (the other query items stay). publik then shows its bare
-  page `/in-app/claim/<code>`. The in-app browser opens only publik's in-app
-  pages, which have no site menu, footer, prices or plan links. The app
-  checks the wallet every 3 seconds for up to 10 minutes while it is in
-  front, and again at once when it comes back to the front. In required mode there is no other way past
-  the screen.
+- **Sign in with publik** runs INSIDE the app (1.0.10). No browser opens:
+  no Safari sheet, no Custom Tab, no other app. The button shows publik's
+  sign-in page `https://publikhq.com/embed/claim/<code>` in the app's own
+  full-screen web view (iOS: `PublikSignInViewController`, a WKWebView with
+  a non-persistent data store; Android: `PublikSignInDialog`, a WebView with
+  multiple windows off and its cookies and storage cleared). The page is the
+  server's `embed_url`; else the `claim_url` with `/claim/` made
+  `/embed/claim/` (`embedUrlFor()`). The view loads only https pages, hands
+  no link to another app, and loads new windows in itself. It closes when the
+  page reaches `/embed/done`, or when the person taps Close. Then the gate
+  reads GET /wallet again (`claim_state: "claimed"` passes it). The gate does
+  not read the wallet while the view is open. In required mode there is no
+  other way past the screen.
 - **Settings** (the "Settings" button on the home screen,
   `src/app/settings-screen.tsx`):
   - **Sign in with publik** (optional mode, signed out).

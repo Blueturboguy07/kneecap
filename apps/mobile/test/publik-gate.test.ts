@@ -1,9 +1,9 @@
 /**
  * The publik gate (src/publik/publik.ts) against a fake phone and a fake
  * publik: the same cases as the publik repo's tests/publik-module-gate.test.ts
- * for the reference modules, plus the phone's own: the in-app browser, the
- * check when the app comes back to the front, the offline pass after a
- * sign-in, the PUBLIK_API_BASE_URL test hook, and the self-test line.
+ * for the reference modules, plus the phone's own: the sign-in view inside
+ * the app (1.0.10: no browser opens), the offline pass after a sign-in, the
+ * PUBLIK_API_BASE_URL test hook, and the self-test line.
  * Then the two gate modes (PUBLIK_GATE_MODE) and the Settings actions:
  * sign-in from Settings, Sign out, Delete account and the usage switch.
  * Then the store-review fixes: a key file that cannot be saved, answers that
@@ -30,9 +30,8 @@ afterEach(() => gate._resetForTests());
 
 const WORDS = {
 	title: "Sign in with publik",
-	signInBody: "This app uses your publik account. Tap Sign in with publik, then sign in on the publik page. This screen continues when you are signed in.",
+	signInBody: "This app uses your publik account. Tap Sign in with publik and sign in here. No browser opens.",
 	signInButton: "Sign in with publik",
-	waiting: "Waiting for you to sign in on the publik page.",
 	unreachable: "publik is not reachable. Check your connection.",
 	retry: "Retry",
 };
@@ -45,11 +44,13 @@ const ORIGIN = "https://publikhq.com";
 function phone(settings: PublikLaunch["settings"] = {}) {
 	const files = new Map<string, string>();
 	const requests: Array<{ method: string; url: string; auth: string | null; body: Record<string, unknown> | null; timeoutMs: number; keyFileThere: boolean }> = [];
+	/** Settings pages in the in-app browser (openUrl). The sign-in never adds to it. */
 	const opened: string[] = [];
+	/** The pages the sign-in view inside the app showed (host.signIn). */
+	const signIns: string[] = [];
 	const selfTest: string[] = [];
 	let foreground: (() => void) | null = null;
 	let background: (() => void) | null = null;
-	let browserTick: (() => void) | null = null;
 	const server = {
 		offline: false,
 		installsStatus: 201,
@@ -67,9 +68,16 @@ function phone(settings: PublikLaunch["settings"] = {}) {
 		walletHold: null as Promise<void> | null,
 		/** false: the answers carry no claim_url. A string: the answers carry this claim_url. */
 		claimUrl: true as boolean | string,
+		/** A string: the answers carry this embed_url (else none, as an older publik). */
+		embedUrl: null as string | null,
+		/**
+		 * How the sign-in view ends. "done": the person signs in on the page (publik then says "claimed") and the
+		 * page reaches /embed/done. "closed": the person closes the view. "fail": the view cannot open.
+		 */
+		signInEnds: "done" as "done" | "closed" | "fail",
+		/** The sign-in view stays open until this promise resolves. */
+		signInHold: null as Promise<void> | null,
 	};
-	/** How many times the app closed the in-app browser (closeBrowser). */
-	let closes = 0;
 	const claimUrlOf = () => (server.claimUrl === false ? null : typeof server.claimUrl === "string" ? server.claimUrl : `${ORIGIN}/claim/abc`);
 	const host: PublikHost = {
 		async launch() {
@@ -88,13 +96,13 @@ function phone(settings: PublikLaunch["settings"] = {}) {
 				if (next) return next;
 				if (server.installsStatus !== 201) return { status: server.installsStatus, data: { error: { type: "invalid_app_token", message: "This app token is not valid." } } };
 				const sent = JSON.parse(req.body ?? "{}") as { install_id: string };
-				return { status: 201, data: { key: "pk_live_gatetest", install_id: sent.install_id, claim_url: claimUrlOf(), claim_state: "anonymous" } };
+				return { status: 201, data: { key: "pk_live_gatetest", install_id: sent.install_id, claim_url: claimUrlOf(), ...(server.embedUrl ? { embed_url: server.embedUrl } : {}), claim_state: "anonymous" } };
 			}
 			if (path.endsWith("/wallet")) {
 				if (server.walletHold) await server.walletHold;
 				if (server.walletStatus !== 200) return { status: server.walletStatus, data: { error: { type: "invalid_key", message: "This key is not valid." } } };
 				const w = server.wallets.length > 1 ? server.wallets.shift()! : server.wallets[0]!;
-				return { status: 200, data: { ...w, claim_url: claimUrlOf(), top_up_url: `${ORIGIN}/wallet?top_up=1`, linked_at: null } };
+				return { status: 200, data: { ...w, claim_url: claimUrlOf(), ...(server.embedUrl ? { embed_url: server.embedUrl } : {}), top_up_url: `${ORIGIN}/wallet?top_up=1`, linked_at: null } };
 			}
 			if (path.endsWith("/telemetry")) return { status: 204, data: "" };
 			return { status: 404, data: {} };
@@ -113,11 +121,16 @@ function phone(settings: PublikLaunch["settings"] = {}) {
 			files.delete(name);
 			return true;
 		},
+		async signIn({ url }) {
+			signIns.push(url);
+			if (server.signInHold) await server.signInHold;
+			await new Promise((r) => setTimeout(r, 0)); // the view closes later than it opens
+			if (server.signInEnds === "fail") throw new Error("the sign-in view did not open");
+			if (server.signInEnds === "done") server.wallets = [claimed];
+			return server.signInEnds;
+		},
 		async openUrl({ url }) {
 			opened.push(url);
-		},
-		async closeBrowser() {
-			closes++;
 		},
 		async finishSelfTest({ line }) {
 			selfTest.push(line);
@@ -134,15 +147,10 @@ function phone(settings: PublikLaunch["settings"] = {}) {
 				background = null;
 			};
 		},
-		onBrowserTick(listener) {
-			browserTick = listener;
-			return () => {
-				browserTick = null;
-			};
-		},
 		async showFirstRun() {},
 	};
-	return { host, files, requests, opened, selfTest, server, closes: () => closes, comeToFront: () => foreground?.(), goToBackground: () => background?.(), browserTick: () => browserTick?.() };
+	const walletReads = () => requests.filter((r) => r.url.endsWith("/wallet")).length;
+	return { host, files, requests, opened, signIns, selfTest, server, walletReads, comeToFront: () => foreground?.(), goToBackground: () => background?.() };
 }
 
 /** Presses a button by screen title, or the first button of a screen with no note; else waits. Gives up after 7 screens of one title. */
@@ -161,8 +169,8 @@ function scriptedUI(p: ReturnType<typeof phone>, press: Record<string, string> =
 				if (onWait) setTimeout(onWait, 5);
 				return new Promise<never>(() => {});
 			},
-			openUrl(url: string) {
-				void p.host.openUrl({ url });
+			signIn(url: string) {
+				return p.host.signIn({ url });
 			},
 		},
 	};
@@ -171,17 +179,16 @@ function scriptedUI(p: ReturnType<typeof phone>, press: Record<string, string> =
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 describe("the publik gate on a phone", () => {
-	it("signs in through the in-app browser, checks at once when the app is back in front, then counts the open with the install key", async () => {
+	it("signs in inside the app (the sign-in view, no browser), reads the wallet again when the view closes, then counts the open with the install key", async () => {
 		const p = phone();
-		p.server.wallets = [anonymous, anonymous, claimed, claimed];
-		const { ui, seen } = scriptedUI(p, {}, p.comeToFront);
+		p.server.wallets = [anonymous];
+		const { ui, seen } = scriptedUI(p);
 		const result = await gate.ensureSignedIn(ui, p.host);
-		expect(seen.map((s) => [s.title, s.note])).toEqual([
-			[WORDS.title, null],
-			[WORDS.title, WORDS.waiting],
-		]);
+		expect(seen.map((s) => [s.title, s.note])).toEqual([[WORDS.title, null]]);
 		expect(seen[0]).toMatchObject({ title: WORDS.title, body: WORDS.signInBody, buttons: [{ action: "sign_in", label: WORDS.signInButton }] });
-		expect(p.opened).toEqual([`${ORIGIN}/claim/abc?in_app=1`]);
+		// publik sent no embed_url (an older server): the claim_url with /claim/ made /embed/claim/.
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc`]);
+		expect(p.opened).toEqual([]); // no browser
 		expect(result).toMatchObject({ key: "pk_live_gatetest", choice: null, offline: false });
 		await tick();
 		const events = p.requests.filter((r) => r.url === `${ORIGIN}/api/v1/telemetry`);
@@ -199,9 +206,12 @@ describe("the publik gate on a phone", () => {
 
 	it("has no other way past the sign-in screen while publik says anonymous", async () => {
 		const p = phone();
+		p.server.signInEnds = "closed"; // the person closes the sign-in view each time
 		const { ui, seen } = scriptedUI(p, { [WORDS.title]: WORDS.signInButton });
 		await expect(gate.ensureSignedIn(ui, p.host)).rejects.toThrow("gave up");
-		expect(seen.every((s) => s.title === WORDS.title && s.buttons.length === 1)).toBe(true);
+		expect(seen.every((s) => s.title === WORDS.title && s.buttons.length === 1 && s.note === null)).toBe(true);
+		expect(p.signIns.length).toBe(6);
+		expect(p.opened).toEqual([]);
 		await tick();
 		expect(p.requests.some((r) => r.url.endsWith("/telemetry"))).toBe(false);
 	});
@@ -228,6 +238,7 @@ describe("the publik gate on a phone", () => {
 		// Signed out on publik: the next start online clears the pass; offline after that shows the gate.
 		p.server.offline = false;
 		p.server.wallets = [anonymous];
+		p.server.signInEnds = "closed";
 		await expect(gate.ensureSignedIn(scriptedUI(p, { [WORDS.title]: WORDS.signInButton }).ui, p.host)).rejects.toThrow("gave up");
 		gate._resetForTests();
 		p.server.offline = true;
@@ -248,7 +259,7 @@ describe("the publik gate on a phone", () => {
 	it("provisions a new key after a 401", async () => {
 		const p = phone();
 		p.server.walletStatus = 401;
-		const stop = { show: () => Promise.reject(new Error("stop")), openUrl: () => undefined };
+		const stop = { show: () => Promise.reject(new Error("stop")), signIn: async () => "closed" as const };
 		const done = gate.ensureSignedIn(stop, p.host).catch(() => undefined);
 		await tick(50);
 		expect(p.requests.filter((r) => r.url.endsWith("/installs")).length).toBeGreaterThanOrEqual(2);
@@ -294,12 +305,17 @@ describe("the publik gate on a phone", () => {
 		expect((await run((p) => (p.server.walletStatus = 403))).selfTest).toEqual(["publik self-test: failed: This key is not valid."]);
 		expect((await run((p) => (p.server.offline = true))).selfTest).toEqual(["publik self-test: failed: publik is not reachable. Check your connection."]);
 		expect((await run((p) => (p.server.installsStatus = 401))).selfTest).toEqual(["publik self-test: failed: This app token is not valid."]);
+		// 1.0.10: the answer must give the sign-in view publik's /embed/claim/<code> page.
+		expect((await run((p) => (p.server.claimUrl = false))).selfTest).toEqual(["publik self-test: failed: publik sent no sign-in link. Try again."]);
+		expect((await run((p) => (p.server.claimUrl = "https://publik.example.net/claim/abc"))).selfTest).toEqual(["publik self-test: failed: publik sent no sign-in link. Try again."]);
+		expect((await run((p) => (p.server.embedUrl = `${ORIGIN}/embed/claim/XYZ`))).selfTest).toEqual(["publik self-test: ok kneecap 1.0.1"]);
+		expect((await run((p) => ((p.server.claimUrl = false), (p.server.wallets = [claimed])))).selfTest).toEqual(["publik self-test: ok kneecap 1.0.1"]);
 	});
 });
 
 const noScreen = {
 	show: (): Promise<never> => Promise.reject(new Error("a screen was shown")),
-	openUrl: () => undefined,
+	signIn: (): Promise<never> => Promise.reject(new Error("a sign-in view was shown")),
 };
 const paths = (p: ReturnType<typeof phone>) => p.requests.map((r) => `${r.method} ${new URL(r.url).pathname}`);
 const telemetry = (p: ReturnType<typeof phone>) => p.requests.filter((r) => r.url.endsWith("/telemetry"));
@@ -308,10 +324,11 @@ describe("PUBLIK_GATE_MODE", () => {
 	it("is required by default: the gate shows, and startPublik resolves only after the sign-in", async () => {
 		expect(gate.GATE_MODE).toBe("required");
 		const p = phone();
-		p.server.wallets = [anonymous, anonymous, claimed];
-		const { ui, seen } = scriptedUI(p, {}, p.comeToFront);
+		p.server.wallets = [anonymous];
+		const { ui, seen } = scriptedUI(p);
 		await gate.startPublik(ui, p.host);
-		expect(seen.map((s) => s.title)).toEqual([WORDS.title, WORDS.title]);
+		expect(seen.map((s) => s.title)).toEqual([WORDS.title]);
+		expect(p.signIns).toHaveLength(1);
 		expect(gate.getStatus()).toMatchObject({ mode: "required", signedIn: true, handle: "mann" });
 	});
 
@@ -324,21 +341,21 @@ describe("PUBLIK_GATE_MODE", () => {
 		expect(gate.getStatus()).toMatchObject({ mode: "optional", signedIn: false, checking: false });
 	});
 
-	it("optional: Settings > Sign in with publik opens the in-app browser, waits for the sign-in, and only then counts the open", async () => {
+	it("optional: Settings > Sign in with publik shows the sign-in view inside the app, and only then counts the open", async () => {
 		const p = phone();
-		p.server.wallets = [anonymous, claimed];
+		p.server.wallets = [anonymous];
 		await gate.startPublik(noScreen, p.host, "optional");
 		let waited = 0;
 		const result = await gate.signIn({
 			signal: new AbortController().signal,
 			onWaiting: () => {
 				waited = telemetry(p).length + 1; // 1: nothing was counted before the sign-in
-				setTimeout(p.comeToFront, 5); // the person closes the browser: the app checks at once
 			},
 		});
 		expect(result).toBe("signed_in");
 		expect(waited).toBe(1);
-		expect(p.opened).toEqual([`${ORIGIN}/claim/abc?in_app=1`]);
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc`]);
+		expect(p.opened).toEqual([]);
 		expect(gate.getStatus()).toMatchObject({ mode: "optional", signedIn: true, handle: "mann" });
 		await tick();
 		expect(telemetry(p).map((r) => r.body!.event)).toEqual(["app_opened"]);
@@ -349,7 +366,7 @@ describe("PUBLIK_GATE_MODE", () => {
 		const p = phone();
 		await gate.startPublik(noScreen, p.host, "optional");
 		const abort = new AbortController();
-		const result = await gate.signIn({ signal: abort.signal, onWaiting: () => setTimeout(() => abort.abort(), 5) });
+		const result = await gate.signIn({ signal: abort.signal, onWaiting: () => abort.abort() });
 		expect(result).toBe("cancelled");
 		expect(gate.getStatus().signedIn).toBe(false);
 		expect(telemetry(p)).toEqual([]);
@@ -588,7 +605,7 @@ describe("store review: answers that are not publik's (item 5)", () => {
 				shown.push(s);
 				return Promise.reject(new Error("stop"));
 			},
-			openUrl: () => undefined,
+			signIn: async () => "closed" as const,
 		};
 		await expect(gate.ensureSignedIn(stopUI, p.host)).rejects.toThrow("stop");
 		expect(installs(p).length).toBe(3); // the first key and 2 new ones
@@ -646,13 +663,14 @@ const REVOKED_INSTALL = {
 /** Records each screen and ends the gate at the first one. */
 function stopAtFirstScreen() {
 	const shown: GateScreen[] = [];
-	return { shown, ui: { show: (s: GateScreen) => (shown.push(s), Promise.reject(new Error("stop"))), openUrl: () => undefined } };
+	return { shown, ui: { show: (s: GateScreen) => (shown.push(s), Promise.reject(new Error("stop"))), signIn: async () => "closed" as const } };
 }
 
 describe("founder checks, Nov 14: the defects found in a sister app", () => {
 	it("(a) POST /installs 403 install_revoked: ONE new install with a new UUID, then the sign-in screen (no token error)", async () => {
 		const p = phone();
 		p.server.installsAnswers = [REVOKED_INSTALL];
+		p.server.signInEnds = "closed";
 		const { ui, seen } = scriptedUI(p, { [WORDS.title]: WORDS.signInButton });
 		await expect(gate.ensureSignedIn(ui, p.host)).rejects.toThrow("gave up");
 		const ids = installIds(p);
@@ -798,9 +816,10 @@ describe("founder checks, Nov 14: kneecap shows no purchase link", () => {
 		await gate.ensureSignedIn(ui, p.host);
 		expect(seen).toEqual([]);
 		expect(p.opened).toEqual([]);
+		expect(p.signIns).toEqual([]);
 	});
 
-	it("Sign in with publik opens only the claim page; with no claim page it opens nothing (never the wallet page)", async () => {
+	it("Sign in with publik shows only publik's sign-in page; with no sign-in page it shows nothing (never the wallet page)", async () => {
 		const p = phone();
 		p.server.claimUrl = false;
 		const seen: GateScreen[] = [];
@@ -809,10 +828,11 @@ describe("founder checks, Nov 14: kneecap shows no purchase link", () => {
 				seen.push(s);
 				return s.id === "sign_in" ? Promise.resolve("sign_in" as const) : Promise.reject(new Error("stop"));
 			},
-			openUrl: (url: string) => void p.host.openUrl({ url }),
+			signIn: (url: string) => p.host.signIn({ url }),
 		};
 		await expect(gate.ensureSignedIn(ui, p.host)).rejects.toThrow("stop");
 		expect(p.opened).toEqual([]);
+		expect(p.signIns).toEqual([]);
 		expect(seen.at(-1)).toMatchObject({ id: "unreachable", body: "publik sent no sign-in link. Try again." });
 		gate._resetForTests();
 		const q = phone();
@@ -820,63 +840,157 @@ describe("founder checks, Nov 14: kneecap shows no purchase link", () => {
 		await gate.startPublik(noScreen, q.host, "optional");
 		await expect(gate.signIn({ signal: new AbortController().signal })).rejects.toThrow("publik sent no sign-in link. Try again.");
 		expect(q.opened).toEqual([]);
+		expect(q.signIns).toEqual([]);
 	});
 });
 
-describe("founder checks, Nov 14 (1.0.3): the in-app browser opens only publik's bare in-app pages", () => {
-	it("the gate opens the claim page with in_app=1 added, keeps the other query items, and closes the sheet by itself after the sign-in", async () => {
-		const p = phone();
-		p.server.claimUrl = `${ORIGIN}/claim/abc?ref=kneecap&lang=fr#start`;
-		p.server.wallets = [anonymous, anonymous, claimed, claimed];
-		let closesWhileWaiting = -1;
-		const { ui } = scriptedUI(p, {}, () => {
-			closesWhileWaiting = p.closes();
-			p.comeToFront();
-		});
-		await gate.ensureSignedIn(ui, p.host);
-		expect(p.opened).toEqual([`${ORIGIN}/claim/abc?ref=kneecap&lang=fr&in_app=1#start`]);
-		expect(closesWhileWaiting).toBe(0);
-		expect(p.closes()).toBe(1);
-	});
-
-	it("Settings > Sign in with publik opens the same in_app=1 page, and the sheet closes by itself after the sign-in", async () => {
-		const p = phone();
-		p.server.wallets = [anonymous, claimed];
-		await gate.startPublik(noScreen, p.host, "optional");
-		let closesWhileWaiting = -1;
-		const result = await gate.signIn({
-			signal: new AbortController().signal,
-			onWaiting: () => {
-				closesWhileWaiting = p.closes();
-				setTimeout(p.comeToFront, 5);
-			},
-		});
-		expect(result).toBe("signed_in");
-		expect(p.opened).toEqual([`${ORIGIN}/claim/abc?in_app=1`]);
-		expect(closesWhileWaiting).toBe(0);
-		expect(p.closes()).toBe(1);
-	});
-
-	it("sets an in_app item that is there already to 1 (never twice); a claim_url that is not a web address opens nothing", async () => {
-		expect(gate.inAppClaimUrl(`${ORIGIN}/claim/abc?in_app=0&ref=x`)).toBe(`${ORIGIN}/claim/abc?in_app=1&ref=x`);
-		expect(gate.inAppClaimUrl(`${ORIGIN}/claim/abc?in_app=1`)).toBe(`${ORIGIN}/claim/abc?in_app=1`);
-		expect(gate.inAppClaimUrl(`${ORIGIN}/claim/abc?`)).toBe(`${ORIGIN}/claim/abc?in_app=1`);
-		expect(gate.inAppClaimUrl("javascript:alert(1)")).toBeNull();
-		expect(gate.inAppClaimUrl("not a web address")).toBeNull();
-		expect(gate.inAppClaimUrl(null)).toBeNull();
-		const p = phone();
-		p.server.claimUrl = "not a web address";
+describe("1.0.10: Sign in with publik runs inside the app; no browser opens", () => {
+	/** A gate UI that taps Sign in with publik on the sign-in screen and stops at any other screen. */
+	function tapSignIn(p: ReturnType<typeof phone>) {
 		const seen: GateScreen[] = [];
 		const ui = {
 			show: (s: GateScreen) => {
 				seen.push(s);
+				if (seen.length > 6) return Promise.reject(new Error("gave up"));
 				return s.id === "sign_in" ? Promise.resolve("sign_in" as const) : Promise.reject(new Error("stop"));
 			},
-			openUrl: (url: string) => void p.host.openUrl({ url }),
+			signIn: (url: string) => p.host.signIn({ url }),
 		};
-		await expect(gate.ensureSignedIn(ui, p.host)).rejects.toThrow("stop");
+		return { seen, ui };
+	}
+
+	it("the gate shows publik's embed_url when publik sends one, and opens no browser", async () => {
+		const p = phone();
+		p.server.embedUrl = `${ORIGIN}/embed/claim/XYZ-123`;
+		await gate.ensureSignedIn(tapSignIn(p).ui, p.host);
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/XYZ-123`]);
 		expect(p.opened).toEqual([]);
+		expect(gate.getStatus()).toMatchObject({ signedIn: true, handle: "mann" });
+	});
+
+	it("without embed_url, the claim_url with /claim/ made /embed/claim/ (the other query items stay)", async () => {
+		const p = phone();
+		p.server.claimUrl = `${ORIGIN}/claim/abc?ref=kneecap&lang=fr#start`;
+		await gate.ensureSignedIn(tapSignIn(p).ui, p.host);
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc?ref=kneecap&lang=fr#start`]);
+		expect(p.opened).toEqual([]);
+	});
+
+	it("an embed_url that is not publik's sign-in page is never shown", async () => {
+		const p = phone();
+		p.server.embedUrl = "https://publik.example.net/embed/claim/abc";
+		await gate.ensureSignedIn(tapSignIn(p).ui, p.host);
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc`]); // the claim_url's page instead
+		gate._resetForTests();
+		const q = phone();
+		q.server.embedUrl = "https://publik.example.net/embed/claim/abc";
+		q.server.claimUrl = "https://publik.example.net/claim/abc";
+		const { seen, ui } = tapSignIn(q);
+		await expect(gate.ensureSignedIn(ui, q.host)).rejects.toThrow("stop");
+		expect(q.signIns).toEqual([]);
 		expect(seen.at(-1)).toMatchObject({ id: "unreachable", body: "publik sent no sign-in link. Try again." });
+	});
+
+	it("the key file keeps the embed_url from POST /installs, and the gate uses it when GET /wallet sends none", async () => {
+		const p = phone();
+		p.server.embedUrl = `${ORIGIN}/embed/claim/FROM-INSTALLS`;
+		p.server.signInEnds = "closed";
+		// The first start: POST /installs gives the embed_url; the person closes the view.
+		await expect(gate.ensureSignedIn(tapSignIn(p).ui, p.host)).rejects.toThrow("gave up");
+		expect(JSON.parse(p.files.get("apps/kneecap.json")!).embed_url).toBe(`${ORIGIN}/embed/claim/FROM-INSTALLS`);
+		gate._resetForTests();
+		p.server.embedUrl = null; // GET /wallet sends no embed_url now, and no claim_url
+		p.server.claimUrl = false;
+		p.signIns.length = 0;
+		await expect(gate.ensureSignedIn(tapSignIn(p).ui, p.host)).rejects.toThrow("gave up");
+		expect(p.signIns[0]).toBe(`${ORIGIN}/embed/claim/FROM-INSTALLS`);
+	});
+
+	it("does not read the wallet while the sign-in view is open; reads it once when the view closes", async () => {
+		const p = phone();
+		let close!: () => void;
+		p.server.signInHold = new Promise<void>((resolve) => (close = resolve));
+		const done = gate.ensureSignedIn(tapSignIn(p).ui, p.host);
+		for (let i = 0; i < 50 && p.signIns.length === 0; i++) await tick(5);
+		expect(p.signIns).toHaveLength(1);
+		const reads = p.walletReads();
+		p.comeToFront(); // the person read the code in the mail app and came back
+		await tick(60);
+		expect(p.walletReads()).toBe(reads);
+		close();
+		await done;
+		expect(p.walletReads()).toBe(reads + 1);
+	});
+
+	it("Close (or a view that cannot open) shows the sign-in screen again, with no note and no browser", async () => {
+		for (const ends of ["closed", "fail"] as const) {
+			gate._resetForTests();
+			const p = phone();
+			p.server.signInEnds = ends;
+			const { seen, ui } = tapSignIn(p);
+			await expect(gate.ensureSignedIn(ui, p.host)).rejects.toThrow("gave up");
+			expect(seen.every((s) => s.id === "sign_in" && s.note === null)).toBe(true);
+			expect(p.signIns.length).toBe(6);
+			expect(p.opened).toEqual([]);
+		}
+	});
+
+	it("Settings > Sign in with publik: the same view; Close gives not_signed_in, and the next tap shows it again", async () => {
+		const p = phone();
+		await gate.startPublik(noScreen, p.host, "optional");
+		p.server.signInEnds = "closed";
+		expect(await gate.signIn({ signal: new AbortController().signal })).toBe("not_signed_in");
+		expect(gate.getStatus().signedIn).toBe(false);
+		p.server.signInEnds = "done";
+		expect(await gate.signIn({ signal: new AbortController().signal })).toBe("signed_in");
+		expect(p.signIns).toEqual([`${ORIGIN}/embed/claim/abc`, `${ORIGIN}/embed/claim/abc`]);
+		expect(p.opened).toEqual([]);
+	});
+
+	it("embedUrlFor, isEmbedClaimUrl and isEmbedDoneUrl accept only publik's own pages", () => {
+		expect(gate.embedUrlFor(`${ORIGIN}/embed/claim/abc`, null)).toBe(`${ORIGIN}/embed/claim/abc`);
+		expect(gate.embedUrlFor(null, `${ORIGIN}/claim/abc`)).toBe(`${ORIGIN}/embed/claim/abc`);
+		expect(gate.embedUrlFor(undefined, `${ORIGIN}/claim/abc?x=1`)).toBe(`${ORIGIN}/embed/claim/abc?x=1`);
+		expect(gate.embedUrlFor("https://publik.example.net/embed/claim/abc", `${ORIGIN}/claim/abc`)).toBe(`${ORIGIN}/embed/claim/abc`);
+		expect(gate.embedUrlFor(null, "https://publik.example.net/claim/abc")).toBeNull();
+		expect(gate.embedUrlFor(null, `${ORIGIN}/in-app/claim/abc`)).toBeNull();
+		expect(gate.embedUrlFor(null, `${ORIGIN}/wallet`)).toBeNull();
+		expect(gate.embedUrlFor(null, "javascript:alert(1)")).toBeNull();
+		expect(gate.embedUrlFor(null, null)).toBeNull();
+		for (const bad of [
+			"http://publikhq.com/embed/claim/abc",
+			"https://publikhq.com.example.net/embed/claim/abc",
+			"https://user@publikhq.com/embed/claim/abc",
+			"https://publikhq.com:8443/embed/claim/abc",
+			`${ORIGIN}/embed/claim/`,
+			`${ORIGIN}/embed/claim/abc/more`,
+			`${ORIGIN}/embed/claim/a b`,
+			`${ORIGIN}/embed/claim/a\\b`,
+			`${ORIGIN}/claim/abc`,
+			null,
+		]) expect(gate.isEmbedClaimUrl(bad)).toBe(false);
+		expect(gate.isEmbedDoneUrl(`${ORIGIN}/embed/done`)).toBe(true);
+		expect(gate.isEmbedDoneUrl(`${ORIGIN}/embed/done?app=publik%20kneecap`)).toBe(true);
+		expect(gate.isEmbedDoneUrl(`${ORIGIN}/embed/done/next`)).toBe(true);
+		expect(gate.isEmbedDoneUrl(`${ORIGIN}/embed/doneX`)).toBe(false);
+		expect(gate.isEmbedDoneUrl("https://publik.example.net/embed/done")).toBe(false);
+		expect(gate.isEmbedDoneUrl(null)).toBe(false);
+	});
+
+	it("the gate and the Settings sign-in never call openUrl; the in-app browser is for Settings pages only", () => {
+		const publik = readFileSync(join(import.meta.dir, "../src/publik/publik.ts"), "utf8");
+		const ensure = publik.slice(publik.indexOf("export async function ensureSignedIn("), publik.indexOf("\nfunction pass("));
+		// The plan screen (USES_AI) is the only openUrl in the gate, and kneecap has no plan screen.
+		expect([...ensure.matchAll(/openUrl/g)].length).toBe(1);
+		expect(ensure).toContain("ui.openUrl?.(w.top_up_url)");
+		expect(ensure).toContain("await ui.signIn(embedUrl)");
+		expect(gate.USES_AI).toBe(false);
+		const settingsSignIn = publik.slice(publik.indexOf("export async function signIn("), publik.indexOf("async function forget("));
+		expect(settingsSignIn).not.toContain("openUrl");
+		expect(settingsSignIn).toContain("host.signIn({ url: embedUrl })");
+		const ui = readFileSync(join(import.meta.dir, "../src/publik/gate-ui.ts"), "utf8");
+		expect(ui).not.toContain("openUrl");
+		expect(ui).toContain("host.signIn({ url })");
 	});
 
 	it("Delete account, Help and support and Privacy policy open publik's bare in-app pages, and Settings opens no other publik page", () => {
@@ -888,52 +1002,5 @@ describe("founder checks, Nov 14 (1.0.3): the in-app browser opens only publik's
 		expect(settings.match(/openUrl\(/g)?.length).toBe(3);
 		expect(settings).toContain("<span>Help and support</span>");
 		expect(settings).not.toContain("publikhq.com");
-	});
-});
-
-describe("blind test round 1 (1.0.4): the sign-in browser closes within seconds", () => {
-	/** Fails when `work` needs the 3-second web timer: only the native browser tick can make it this fast. */
-	const withinOneTick = <T>(work: Promise<T>) =>
-		Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the poll waited for the web timer")), 1500))]);
-
-	it("the gate: a native browser tick checks the wallet while the browser covers the app, and the browser closes", async () => {
-		const p = phone();
-		p.server.wallets = [anonymous, anonymous, claimed, claimed];
-		let closesWhileWaiting = -1;
-		const { ui } = scriptedUI(p, {}, () => {
-			closesWhileWaiting = p.closes();
-			p.browserTick(); // the app never comes to the front: the browser still covers it
-		});
-		const started = Date.now();
-		await withinOneTick(gate.ensureSignedIn(ui, p.host));
-		expect(closesWhileWaiting).toBe(0);
-		expect(p.closes()).toBe(1);
-		expect(Date.now() - started).toBeLessThan(1500);
-	});
-
-	it("Settings > Sign in with publik: the same tick drives the check, and the browser closes", async () => {
-		const p = phone();
-		p.server.wallets = [anonymous, claimed];
-		await gate.startPublik(noScreen, p.host, "optional");
-		const result = await withinOneTick(
-			gate.signIn({ signal: new AbortController().signal, onWaiting: () => setTimeout(p.browserTick, 5) }),
-		);
-		expect(result).toBe("signed_in");
-		expect(p.closes()).toBe(1);
-	});
-
-	it("a tick does not wake a screen that waits for the person (no flicker, no extra wallet checks)", async () => {
-		const p = phone();
-		p.server.offline = true; // the gate shows "not reachable" and waits for Retry or the app coming to the front
-		const shown: GateScreen[] = [];
-		const ui = { show: (s: GateScreen) => (shown.push(s), new Promise<never>(() => {})), openUrl: () => undefined };
-		void gate.ensureSignedIn(ui, p.host);
-		await tick(50);
-		const requests = p.requests.length;
-		p.browserTick();
-		p.browserTick();
-		await tick(50);
-		expect(shown.length).toBe(1);
-		expect(p.requests.length).toBe(requests);
 	});
 });

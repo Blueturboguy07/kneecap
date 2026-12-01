@@ -1,21 +1,21 @@
 // publik.ts — Sign in with publik and usage counting for kneecap (TypeScript, Capacitor webview).
 // A port of publikhq.com/sdk/publik.ts.md for a phone. The gate words, the endpoints and the
 // order of the steps are the same; the platform seam is a PublikHost (@kneecap/native-bridge/publik-host):
-// native HTTP, the app's publik folder, the in-app browser and the launch settings.
+// native HTTP, the app's publik folder, the sign-in view, the in-app browser and the launch settings.
 // At app start, before any screen of the app: `await startPublik(ui, host)`. The build setting
 // PUBLIK_GATE_MODE (vite.config.ts) picks one of two modes:
 //
 // "required" (the default): startPublik() runs ensureSignedIn(ui, host). It
 //   1. loads or provisions this phone's publik key (POST /api/v1/installs);
 //   2. shows Sign in with publik until GET /api/v1/wallet says "claimed" (no other way past it). The
-//      button opens claim_url in the in-app browser; the app checks every 3 s for up to 10 minutes,
-//      also while the browser covers the app (the native side sends a tick every 3 s then, because
-//      the web view's own timers can stall under the browser), and at once when the app comes back
-//      to the front. When the check sees the sign-in, the app closes the browser;
+//      sign-in runs INSIDE the app: the button shows publik's /embed/claim/<code> page in a full-screen
+//      web view of the app (host.signIn: iOS WKWebView, Android WebView). No browser opens. The view
+//      closes when the page reaches /embed/done (or when the person taps Close); then the gate reads
+//      GET /wallet again. It does not check while the view is open: the page can still be on its last step;
 //   3. when USES_AI: asks once how the app pays for AI and stores the answer (setChoice() changes it);
 //   4. starts usage counting: app_opened now, active_session every 30 minutes (POST /api/v1/telemetry).
 // "optional": startPublik() shows no screen and the editor opens. Settings has "Sign in with publik"
-//   (signIn(): steps 1 and 2 without the wall). A phone that never signed in sends nothing to publik;
+//   (signIn(): steps 1 and 2 without the wall, the same view). A phone that never signed in sends nothing to publik;
 //   usage counting starts only after a sign-in.
 // Both modes: Settings has Sign out (signOut()), Delete account (deletePublikData() and then
 // DELETE_ACCOUNT_URL in the in-app browser) and a usage-counting switch (setUsageCounting()).
@@ -32,14 +32,15 @@
 // Sign out and Delete account can run while a wallet check waits for publik: after each wait the check
 // reads the key again and writes nothing when it is gone (keyStillSaved).
 // kneecap shows no purchase link: USES_AI is false, so the plan screen ("Get a plan") never shows, and
-// the sign-in button opens only publik's claim page (never the wallet page).
-// The in-app browser opens only publik's bare in-app pages (no site menu, footer, prices or plan links):
-// the claim page with in_app=1 added (inAppClaimUrl()), DELETE_ACCOUNT_URL, PRIVACY_URL and SUPPORT_URL.
+// the sign-in view shows only publik's /embed/claim/<code> page, which shows no plan and no price to a
+// phone (never the wallet page).
+// The in-app browser opens only publik's bare in-app pages for Settings (no site menu, footer, prices or
+// plan links): DELETE_ACCOUNT_URL, PRIVACY_URL and SUPPORT_URL. The sign-in never opens a browser.
 import type { PublikFileName, PublikHost, PublikLaunch } from "@kneecap/native-bridge/publik-host";
 
 export const APP_SLUG = "kneecap";
 /** The version in a browser preview. On a phone the module uses the native app version (Info.plist / build.gradle), which is the same. */
-export const APP_VERSION = "1.0.8";
+export const APP_VERSION = "1.0.10";
 /** false: kneecap calls no model (captions and retouch run on the phone). It still signs in and counts users; it skips the plan screen. */
 export const USES_AI = false;
 /** true: a phone that signed in before opens the app when publik does not answer (kneecap is local-first). The first sign-in needs the network. */
@@ -53,20 +54,30 @@ export const PRIVACY_URL = `${ORIGIN}/in-app/privacy`;
 /** Settings > Help and support opens this bare publik page in the in-app browser. */
 export const SUPPORT_URL = `${ORIGIN}/in-app/support`;
 
+/** publik's sign-in page inside the app: https://publikhq.com/embed/claim/<code>, and nothing else. */
+export function isEmbedClaimUrl(url: unknown): url is string {
+  if (typeof url !== "string" || /[\s\\]/.test(url)) return false;
+  try {
+    const u = new URL(url);
+    return u.origin === ORIGIN && u.username === "" && u.password === "" && /^\/embed\/claim\/[^/]+$/.test(u.pathname);
+  } catch { return false; }
+}
+/** The last page of the sign-in: /embed/done (or a path under it) on publik. The sign-in view closes there. */
+export function isEmbedDoneUrl(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  try {
+    const u = new URL(url);
+    return u.origin === ORIGIN && (u.pathname === "/embed/done" || u.pathname.startsWith("/embed/done/"));
+  } catch { return false; }
+}
 /**
- * The sign-in page for the in-app browser: the server's claim_url with in_app=1 added. The other query items
- * stay as they are. publik then sends the browser to its bare page /in-app/claim/<code>. null when the
- * claim_url is not a web address.
+ * The page the sign-in view shows: publik's embed_url (from GET /wallet or POST /installs); else the claim_url
+ * with /claim/ made /embed/claim/. null when neither is publik's sign-in page (the view then never opens).
  */
-export function inAppClaimUrl(claimUrl: string | null | undefined): string | null {
-  if (!claimUrl) return null;
-  let url: URL | null = null;
-  try { url = new URL(claimUrl); } catch { /* not a web address */ }
-  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return null;
-  const query = new URLSearchParams(url.search);
-  if (query.has("in_app")) { query.set("in_app", "1"); url.search = query.toString(); }
-  else url.search = url.search ? `${url.search}&in_app=1` : "?in_app=1";
-  return url.toString();
+export function embedUrlFor(embedUrl: string | null | undefined, claimUrl: string | null | undefined): string | null {
+  if (isEmbedClaimUrl(embedUrl)) return embedUrl;
+  const derived = typeof claimUrl === "string" ? claimUrl.replace("/claim/", "/embed/claim/") : null;
+  return isEmbedClaimUrl(derived) ? derived : null;
 }
 
 export type GateMode = "required" | "optional";
@@ -76,7 +87,7 @@ export const GATE_MODE: GateMode = typeof __PUBLIK_GATE_MODE__ === "string" && _
 const POLL_MS = 3_000, POLL_LIMIT_MS = 10 * 60_000;
 const LONGEST_TIMEOUT_MS = 2_147_483_647; // the largest delay setTimeout takes (about 24 days)
 const NOT_REACHABLE = "publik is not reachable. Check your connection.";
-/** An anonymous wallet always has a claim page; without one the app shows this (it never opens another publik page). */
+/** An anonymous wallet always has a sign-in page; without one the app shows this (it never opens another publik page). */
 const NO_SIGN_IN_LINK = "publik sent no sign-in link. Try again.";
 
 /** The publik app token (pat_), put in at build time from PUBLIK_APP_TOKEN (vite.config.ts). Public by design. */
@@ -92,21 +103,29 @@ const REVOKE_TIMEOUT_MS = 3_000;
 const ACTIVE_SESSION_MS = 1_800 * 1000;
 
 export type Choice = "publik" | "own_key";
-export interface PublikCredential { key: string; base_url: string; install_id: string; claim_url: string | null; choice?: Choice | null; claimed_at?: string | null }
+/** embed_url: absent in a key file that an older build saved (the gate then derives it from claim_url). */
+export interface PublikCredential { key: string; base_url: string; install_id: string; claim_url: string | null; embed_url?: string | null; choice?: Choice | null; claimed_at?: string | null }
 export interface Wallet {
-  claim_state: "anonymous" | "claimed"; claim_url: string | null; account: { handle: string | null } | null;
+  claim_state: "anonymous" | "claimed"; claim_url: string | null; embed_url: string | null; account: { handle: string | null } | null;
   plan: { kind: "none" | "plan" | "pack"; label: string | null }; balance_micros: number; top_up_url: string; linked_at: string | null;
 }
 export type GateAction = "sign_in" | "retry" | "get_plan" | "connect" | "own_key";
 export interface GateScreen { id: "sign_in" | "unreachable" | "choose"; title: string; body: string; note: string | null; buttons: { action: GateAction; label: string }[] }
-/** show(): draw the screen and resolve with the button pressed. When `signal` aborts, the gate is done with the screen (the promise may stay pending). */
-export interface GateUI { show(screen: GateScreen, signal: AbortSignal): Promise<GateAction>; openUrl(url: string): unknown }
+/**
+ * show(): draw the screen and resolve with the button pressed. When `signal` aborts, the gate is done with the screen
+ * (the promise may stay pending).
+ * signIn(): show `embedUrl` (publik's /embed/claim/<code>) in the sign-in view inside the app (host.signIn). Resolve
+ * "done" when the view reached /embed/done, "closed" when the person closed it. No browser opens.
+ * openUrl(): only the plan screen (USES_AI) would use it; kneecap has no plan screen.
+ */
+export interface GateUI { show(screen: GateScreen, signal: AbortSignal): Promise<GateAction>; signIn(embedUrl: string): Promise<"done" | "closed">; openUrl?(url: string): unknown }
 /** `offline`: publik did not answer and the phone signed in before (OFFLINE_AFTER_SIGN_IN); `wallet` is null then. */
 export interface GateResult { key: string; wallet: Wallet | null; choice: Choice | null; offline: boolean }
 /** What Settings shows. `checking`: optional mode is checking a saved sign-in with publik at start.
  *  `offline`: the last check (at start, or refreshStatus()) did not reach publik. */
 export interface PublikStatus { mode: GateMode; checking: boolean; signedIn: boolean; handle: string | null; offline: boolean }
-export type SignInResult = "signed_in" | "timeout" | "cancelled";
+/** "not_signed_in": the sign-in view closed and publik does not say "claimed" (the person closed it before the end). */
+export type SignInResult = "signed_in" | "not_signed_in" | "cancelled";
 
 /** The request did not complete, or publik answered with a server error. */
 class Unreachable extends Error {}
@@ -150,11 +169,8 @@ let host: PublikHost;
 let launch: PublikLaunch;
 let apiBase: string | null = null;
 const wakers = new Set<() => void>();
-/** The naps of a wallet poll: the in-app browser's tick (every 3 s while it is open) also ends them. */
-const tickWakers = new Set<() => void>();
 let foregroundOff: (() => void) | null = null;
 let backgroundOff: (() => void) | null = null;
-let browserTickOff: (() => void) | null = null;
 let inBackground = false;
 let mode: GateMode = GATE_MODE;
 let session: { handle: string | null; offline: boolean } | null = null;
@@ -178,7 +194,6 @@ function notify(): void { const s = getStatus(); for (const l of [...statusListe
 export async function attachHost(h: PublikHost): Promise<PublikLaunch> {
   foregroundOff?.();
   backgroundOff?.();
-  browserTickOff?.();
   host = h;
   launch = await h.launch();
   apiBase = testBaseUrl(launch.settings.PUBLIK_API_BASE_URL);
@@ -191,11 +206,6 @@ export async function attachHost(h: PublikHost): Promise<PublikLaunch> {
   backgroundOff = h.onBackground(() => {
     inBackground = true;
     pauseTimer(); // no active_session while the app is in the background
-  });
-  // While the in-app browser covers the app, the web view's timers can stall: the native tick keeps the
-  // wallet poll at one check every 3 s, so the browser closes within seconds of the sign-in.
-  browserTickOff = h.onBrowserTick(() => {
-    for (const wake of [...tickWakers]) wake();
   });
   return launch;
 }
@@ -213,7 +223,8 @@ export async function readCredential(): Promise<PublikCredential | null> {
     const key = str(c?.key);
     if (!c || !key?.startsWith("pk_")) return null;
     const choice = c.choice === "publik" || c.choice === "own_key" ? c.choice : null;
-    return { key, base_url: str(c.base_url) ?? DEFAULT_BASE_URL, install_id: str(c.install_id) ?? "", claim_url: str(c.claim_url), choice, claimed_at: str(c.claimed_at) };
+    return { key, base_url: str(c.base_url) ?? DEFAULT_BASE_URL, install_id: str(c.install_id) ?? "", claim_url: str(c.claim_url),
+      embed_url: isEmbedClaimUrl(c.embed_url) ? c.embed_url : null, choice, claimed_at: str(c.claimed_at) };
   } catch { return null; }
 }
 async function writeCredential(c: PublikCredential | null): Promise<void> {
@@ -282,6 +293,7 @@ export async function provision(): Promise<PublikCredential> {
     const key = str(body.key) ?? (status === 200 ? prior?.key ?? null : null);
     if ((status === 201 || status === 200) && key) {
       const c: PublikCredential = { key, base_url: str(body.base_url) ?? DEFAULT_BASE_URL, install_id: str(body.install_id) ?? installId, claim_url: str(body.claim_url),
+        embed_url: isEmbedClaimUrl(body.embed_url) ? body.embed_url : null,
         choice: prior?.choice ?? null, claimed_at: prior?.key === key ? prior.claimed_at ?? null : null };
       await writeCredential(c); // the key reaches the file before anything else sees it
       return c;
@@ -309,7 +321,8 @@ export async function readWallet(key: string): Promise<{ status: number; gone: b
   if (!ok) return { status, gone: denied, wallet: null, message: str(errorOf(b)?.message) };
   const plan = obj(b.plan), account = obj(b.account), kind = plan?.kind;
   return { status, gone: false, message: null, wallet: {
-    claim_state: b.claim_state === "claimed" ? "claimed" : "anonymous", claim_url: str(b.claim_url), account: account ? { handle: str(account.handle) } : null,
+    claim_state: b.claim_state === "claimed" ? "claimed" : "anonymous", claim_url: str(b.claim_url), embed_url: isEmbedClaimUrl(b.embed_url) ? b.embed_url : null,
+    account: account ? { handle: str(account.handle) } : null,
     plan: { kind: kind === "plan" || kind === "pack" ? kind : "none", label: str(plan?.label) },
     balance_micros: typeof b.balance_micros === "number" ? b.balance_micros : 0, top_up_url: str(b.top_up_url) ?? `${ORIGIN}/wallet`, linked_at: str(b.linked_at) } };
 }
@@ -319,7 +332,7 @@ const dollars = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
 export function gateScreen(id: GateScreen["id"], w: Wallet | null, note: string | null = null, message?: string): GateScreen {
   if (id === "unreachable") return { id, title: "Sign in with publik", body: message ?? "publik is not reachable. Check your connection.", note, buttons: [{ action: "retry", label: "Retry" }] };
   if (id === "sign_in") return { id, title: "Sign in with publik", note, buttons: [{ action: "sign_in", label: "Sign in with publik" }],
-    body: "This app uses your publik account. Tap Sign in with publik, then sign in on the publik page. This screen continues when you are signed in." };
+    body: "This app uses your publik account. Tap Sign in with publik and sign in here. No browser opens." };
   const who = w?.account?.handle ? `You are signed in as @${w.account.handle}.` : "You are signed in to publik.";
   if (!w || (w.plan.kind === "none" && w.balance_micros === 0)) return { id, title: "Choose how to pay for AI", note,
     body: `${who} This app uses AI. Get a publik plan, or use your own key.`, buttons: [{ action: "get_plan", label: "Get a plan" }, { action: "own_key", label: "Use my own key" }] };
@@ -328,30 +341,26 @@ export function gateScreen(id: GateScreen["id"], w: Wallet | null, note: string 
     buttons: [{ action: "connect", label: "Connect your plan" }, { action: "own_key", label: "Use my own key" }] };
 }
 
-/**
- * Resolves after `ms`, or earlier: when the app comes back to the front, or when `signal` aborts. A poll nap
- * (`poll`) also ends at the in-app browser's tick, so the poll does not stall while the browser covers the app.
- */
-function nap(ms: number, signal: AbortSignal, poll = false): Promise<void> {
+/** Resolves after `ms`, or earlier: when the app comes back to the front, or when `signal` aborts. */
+function nap(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const done = () => { clearTimeout(timeout); wakers.delete(done); tickWakers.delete(done); signal.removeEventListener("abort", done); resolve(); };
+    const done = () => { clearTimeout(timeout); wakers.delete(done); signal.removeEventListener("abort", done); resolve(); };
     const timeout = setTimeout(done, ms);
     wakers.add(done);
-    if (poll) tickWakers.add(done);
     signal.addEventListener("abort", done);
   });
 }
 
 /**
- * Show a screen. With `until`, also poll GET /wallet every 3 s for at most 10 minutes (wall time: time in the
- * background counts; no back-off), at each in-app browser tick, and at once when the app comes back to the front. "done": the poll saw it; "timeout": it
- * did not. Without `until`, coming back to the front answers "retry", so the gate looks again.
+ * Show a screen. With `until` (only the plan screen, which kneecap does not have), also poll GET /wallet every
+ * 3 s for at most 10 minutes, and at once when the app comes back to the front. "done": the poll saw it;
+ * "timeout": it did not. Without `until`, coming back to the front answers "retry", so the gate looks again.
  */
 async function ask(ui: GateUI, screen: GateScreen, key?: string, until?: (w: Wallet) => boolean): Promise<GateAction | "done" | "timeout"> {
   const stop = new AbortController();
   const poll = async (): Promise<"done" | "timeout"> => {
     for (const end = Date.now() + POLL_LIMIT_MS; !stop.signal.aborted; ) {
-      await nap(POLL_MS, stop.signal, true);
+      await nap(POLL_MS, stop.signal);
       if (stop.signal.aborted) break;
       const w = await readWallet(key!).then((r) => r.wallet, () => null);
       if (stop.signal.aborted) break;
@@ -371,7 +380,7 @@ export async function ensureSignedIn(ui: GateUI, h: PublikHost): Promise<GateRes
     await host.finishSelfTest({ line: await selfTest() }); // prints the line and ends the app
     return new Promise<GateResult>(() => {});
   }
-  let signNote: string | null = null, signPoll = true, planNote: string | null = null, planPoll = false, newKeys = 0;
+  let planNote: string | null = null, planPoll = false, newKeys = 0;
   for (;;) {
     // Every read and write of this step is in the try: a failure shows "not reachable" with Retry, never an error page.
     let c: PublikCredential | null = null;
@@ -409,14 +418,15 @@ export async function ensureSignedIn(ui: GateUI, h: PublikHost): Promise<GateRes
     if (w.claim_state !== "claimed") {
       // Signed out on publik: the offline pass ends too (best effort: a failed write does not stop the gate).
       if (c.claimed_at) { c = { ...c, claimed_at: null }; await writeIfStillSaved(c, since); }
-      const a = await ask(ui, gateScreen("sign_in", w, signNote), c.key, signPoll ? (x) => x.claim_state === "claimed" : undefined);
+      const a = await ask(ui, gateScreen("sign_in", w));
       if (a === "sign_in") {
-        // Only publik's bare in-app claim page opens here: never the wallet page, which sells plans.
-        const claimUrl = inAppClaimUrl(w.claim_url) ?? inAppClaimUrl(c.claim_url);
-        if (!claimUrl) { await ask(ui, gateScreen("unreachable", null, null, NO_SIGN_IN_LINK)); continue; }
-        ui.openUrl(claimUrl); signNote = "Waiting for you to sign in on the publik page."; signPoll = true;
+        // The sign-in runs inside the app: only publik's /embed/claim/<code> page, in the app's own web view.
+        // No browser opens, and never the wallet page, which sells plans.
+        const embedUrl = embedUrlFor(w.embed_url ?? c.embed_url, w.claim_url ?? c.claim_url);
+        if (!embedUrl) { await ask(ui, gateScreen("unreachable", null, null, NO_SIGN_IN_LINK)); continue; }
+        // "done" or "closed": the loop reads GET /wallet again. A failed view counts as "closed".
+        await ui.signIn(embedUrl).catch(() => "closed" as const);
       }
-      if (a === "timeout") { signNote = "No sign-in after 10 minutes. Tap Sign in with publik to try again."; signPoll = false; }
       continue;
     }
     if (!c.claimed_at) { c = { ...c, claimed_at: new Date().toISOString() }; await writeIfStillSaved(c, since); }
@@ -426,7 +436,7 @@ export async function ensureSignedIn(ui: GateUI, h: PublikHost): Promise<GateRes
       if (w.plan.kind !== "none" || w.balance_micros > 0) { planNote = null; planPoll = false; } // the plan is there: Connect your plan
       const a = await ask(ui, gateScreen("choose", w, planNote), c.key, planPoll ? (x) => x.plan.kind !== "none" || x.balance_micros > 0 : undefined);
       planNote = null; planPoll = false;
-      if (a === "get_plan") { ui.openUrl(w.top_up_url); planNote = "Waiting for your plan. Finish on the publik page."; planPoll = true; }
+      if (a === "get_plan") { ui.openUrl?.(w.top_up_url); planNote = "Waiting for your plan. Finish on the publik page."; planPoll = true; }
       if (a === "timeout") planNote = "No plan after 10 minutes. Tap Get a plan to try again.";
       if (a !== "connect" && a !== "own_key") continue; // "done": the plan is there; the next screen is Connect your plan
       choice = a === "connect" ? "publik" : "own_key";
@@ -437,7 +447,6 @@ export async function ensureSignedIn(ui: GateUI, h: PublikHost): Promise<GateRes
 }
 
 function pass(c: PublikCredential, wallet: Wallet | null, offline: boolean): GateResult {
-  void host.closeBrowser().catch(() => undefined); // the sign-in page, if it is still open over the app
   session = { handle: wallet?.account?.handle ?? null, offline };
   notify();
   startTelemetry();
@@ -593,10 +602,10 @@ export function refreshStatusOnChange(opts: { network?: NetworkEvents | null; wa
 
 /**
  * Settings > "Sign in with publik" (optional mode). Gets this phone's key when it has none (POST /installs),
- * opens the sign-in page in the in-app browser, then checks GET /wallet every 3 s for up to 10 minutes, and at
- * once when the app comes back to the front. "signed_in": usage counting starts now. "cancelled": `signal`
- * aborted, or Sign out or Delete account ran meanwhile (then nothing is written). Throws a readable message
- * when publik cannot set up the phone or does not answer.
+ * shows publik's sign-in page in the sign-in view inside the app (host.signIn; no browser opens), and when the
+ * view closes reads GET /wallet again. "signed_in": usage counting starts now. "not_signed_in": the view closed
+ * and publik does not say "claimed". "cancelled": `signal` aborted, or Sign out or Delete account ran meanwhile
+ * (then nothing is written). Throws a readable message when publik cannot set up the phone or does not answer.
  */
 export async function signIn(opts: { signal: AbortSignal; onWaiting?: () => void }): Promise<SignInResult> {
   const { signal } = opts;
@@ -611,19 +620,16 @@ export async function signIn(opts: { signal: AbortSignal; onWaiting?: () => void
       if (!r.wallet) throw new Error(r.message ?? `publik answered ${r.status}.`);
       if (r.wallet.claim_state === "claimed") return await signedIn(c, r.wallet, since);
       if (signal.aborted) return "cancelled";
-      // Only publik's bare in-app claim page opens here: never the wallet page, which sells plans.
-      const claimUrl = inAppClaimUrl(r.wallet.claim_url) ?? inAppClaimUrl(c.claim_url);
-      if (!claimUrl) throw new Error(NO_SIGN_IN_LINK);
-      await host.openUrl({ url: claimUrl });
+      // The sign-in runs inside the app: only publik's /embed/claim/<code> page, never the wallet page.
+      const embedUrl = embedUrlFor(r.wallet.embed_url ?? c.embed_url, r.wallet.claim_url ?? c.claim_url);
+      if (!embedUrl) throw new Error(NO_SIGN_IN_LINK);
       opts.onWaiting?.();
-      for (const end = Date.now() + POLL_LIMIT_MS; ; ) {
-        await nap(POLL_MS, signal, true);
-        if (signal.aborted) return "cancelled";
-        const w = await readWallet(c.key).then((x) => x.wallet, () => null);
-        if (signal.aborted) return "cancelled";
-        if (w?.claim_state === "claimed") return await signedIn(c, w, since);
-        if (Date.now() >= end) return "timeout";
-      }
+      await host.signIn({ url: embedUrl }).catch(() => "closed" as const); // "done" or "closed": ask publik
+      if (signal.aborted) return "cancelled";
+      const w = await readWallet(c.key).then((x) => x.wallet, () => null);
+      if (signal.aborted) return "cancelled";
+      if (w?.claim_state === "claimed") return await signedIn(c, w, since);
+      return (await keyStillSaved(c.key, since)) ? "not_signed_in" : "cancelled";
     }
   } catch (e) {
     if (e instanceof SignedOut) return "cancelled";
@@ -666,11 +672,18 @@ export async function deletePublikData(): Promise<void> {
   await forget([CREDENTIAL_FILE, "telemetry.json"]);
 }
 
-/** Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensureSignedIn() print this line and end the app. */
+/**
+ * Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensureSignedIn() print this line and end the app.
+ * It also checks that publik's answer gives the sign-in view a page it accepts (/embed/claim/<code>).
+ */
 export async function selfTest(): Promise<string> {
   try {
-    const r = await readWallet((await provision()).key);
+    const c = await provision();
+    const r = await readWallet(c.key);
     if (!r.wallet) throw new Error(r.message ?? `GET /wallet answered ${r.status}`);
+    if (r.wallet.claim_state !== "claimed" && !embedUrlFor(r.wallet.embed_url ?? c.embed_url, r.wallet.claim_url ?? c.claim_url)) {
+      throw new Error(NO_SIGN_IN_LINK);
+    }
     return `publik self-test: ok ${APP_SLUG} ${appVersion()}`;
   } catch (e) {
     return `publik self-test: failed: ${e instanceof Unreachable ? NOT_REACHABLE : e instanceof Error ? e.message : String(e)}`;
@@ -757,8 +770,8 @@ export function _telemetryTimerRunning(): boolean {
 /** Tests only: stops the timer and forgets the module's state. */
 export function _resetForTests(): void {
   stopTelemetry();
-  installIdOnce = null; wakers.clear(); tickWakers.clear(); foregroundOff?.(); foregroundOff = null; backgroundOff?.(); backgroundOff = null;
-  browserTickOff?.(); browserTickOff = null; inBackground = false;
+  installIdOnce = null; wakers.clear(); foregroundOff?.(); foregroundOff = null; backgroundOff?.(); backgroundOff = null;
+  inBackground = false;
   mode = GATE_MODE; session = null; checking = false; statusListeners.clear();
   refreshing = null; refreshAgain = false;
 }
