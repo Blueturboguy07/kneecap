@@ -9,8 +9,8 @@
  *    https pages, hands no URL to another app, and ends at /embed/done;
  *  - the seam (publik-host.ts): the sign-in goes to openSignIn, never to the
  *    in-app browser (openBrowser stays for Settings pages only);
- *  - the words of the sign-in screen;
- *  - the version of this release.
+ *  - the words of the sign-in screen.
+ * The version of the release is pinned in signin-sheet.test.ts (1.0.11).
  *
  * Run: bun test apps/mobile/test
  */
@@ -79,7 +79,8 @@ describe("1.0.10: iOS shows the sign-in in a WKWebView of the app", () => {
 		expect(swift).toContain('CAPPluginMethod(name: "openSignIn", returnType: CAPPluginReturnPromise)');
 		const open = between(swift, "@objc func openSignIn(_ call: CAPPluginCall) {", "@objc func openBrowser(");
 		expect(open).toContain("PublikEmbed.isClaim(url) else {");
-		expect(open).toContain("PublikSignInViewController(url: url)");
+		// 1.0.11: the page gets ?signin=sheet&cb=kneecap://publik-signin-done (signin-sheet.test.ts).
+		expect(open).toContain("PublikSignInViewController(url: PublikEmbed.withSignInSheet(url))");
 		expect(open).toContain('call.resolve(["result": result.rawValue])');
 		expect(open).not.toMatch(/SFSafariViewController|UIApplication|openURL|ASWebAuthenticationSession/);
 		// The old sign-in browser parts are gone.
@@ -101,7 +102,9 @@ describe("1.0.10: iOS shows the sign-in in a WKWebView of the app", () => {
 		expect(view).toContain("config.preferences.javaScriptCanOpenWindowsAutomatically = false");
 		expect(view).toContain("config.dataDetectorTypes = []");
 		expect(view).toContain("web.allowsLinkPreview = false");
-		expect(view).not.toMatch(/UIApplication|openURL|SFSafariViewController|ASWebAuthenticationSession|\.open\(/);
+		// 1.0.11: the system sign-in sheet (ASWebAuthenticationSession) opens only for Google and GitHub, only on
+		// publik's /signin-popup page (signin-sheet.test.ts). Still no UIApplication, no openURL, no Safari sheet.
+		expect(view).not.toMatch(/UIApplication|openURL|SFSafariViewController|\.open\(/);
 		const policy = between(view, "decidePolicyFor navigationAction", "func webView(_ webView: WKWebView, didStartProvisionalNavigation");
 		expect(policy).toContain('if scheme == "https" {');
 		expect(policy).toContain('if !mainFrame && scheme == "about" { return decisionHandler(.allow) }');
@@ -178,14 +181,4 @@ describe("1.0.10: the seam sends the sign-in to the app's view, never to a brows
 	});
 });
 
-describe("1.0.10: one version everywhere", () => {
-	it("iOS, Android and the publik gate say 1.0.10, build 11", () => {
-		const pbx = raw("apps/mobile/ios/App/App.xcodeproj/project.pbxproj");
-		expect([...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1])).toEqual(["1.0.10", "1.0.10"]);
-		expect([...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1])).toEqual(["11", "11"]);
-		const gradle = raw("apps/mobile/android/app/build.gradle");
-		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("11");
-		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe("1.0.10");
-		expect(raw("apps/mobile/src/publik/publik.ts")).toContain('export const APP_VERSION = "1.0.10";');
-	});
-});
+// The version of each release is pinned in its own test: 1.0.11 in signin-sheet.test.ts.

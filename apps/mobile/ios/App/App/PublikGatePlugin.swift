@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Foundation
 import Capacitor
 import SafariServices
@@ -151,7 +152,8 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         DispatchQueue.main.async { [weak self] in
             guard let self, let root = self.bridge?.viewController else { return call.reject("publik: the app is not ready.") }
             self.signInView?.finish(.closed) // one sign-in view at a time
-            let view = PublikSignInViewController(url: url) { result in
+            // Ask publik for the Google and GitHub buttons: the view opens them in the system sign-in sheet.
+            let view = PublikSignInViewController(url: PublikEmbed.withSignInSheet(url)) { result in
                 call.resolve(["result": result.rawValue])
             }
             self.signInView = view
@@ -243,6 +245,51 @@ enum PublikEmbed {
         guard let url, url.scheme?.lowercased() == "https", url.host?.lowercased() == host, url.port == nil else { return false }
         return url.path == "/embed/done" || url.path.hasPrefix("/embed/done/")
     }
+
+    // Google and GitHub in the system sign-in sheet (1.0.11). Google and GitHub refuse to sign in inside an app's web
+    // view. With `?signin=sheet&cb=kneecap://publik-signin-done`, publik's page shows "Continue with Google" and
+    // "Continue with GitHub". A press moves the page to `publik-signin://oauth?url=<publik's /signin-popup page>`. The
+    // view cancels that move and opens the page in the system sign-in sheet (ASWebAuthenticationSession). There the
+    // person signs in and presses Continue; the page then moves to the cb address, which ends the sheet. The embedded
+    // page asks publik for the result by itself and moves to /embed/done as before.
+
+    /// The app's own URL scheme (Info.plist CFBundleURLTypes). It ends the sign-in sheet.
+    static let sheetCallbackScheme = "kneecap"
+    /// The address that ends the sign-in sheet: kneecap://publik-signin-done (never a web address).
+    static let sheetCallback = "\(sheetCallbackScheme)://publik-signin-done"
+    /// The only pages the sign-in sheet may open: publik's sign-in window.
+    static let sheetPagePrefix = "https://\(host)/signin-popup?"
+
+    /// The sign-in page with `signin=sheet` and `cb=kneecap://publik-signin-done`, so that publik shows the Google and
+    /// GitHub buttons. The other query items stay; an old `signin` or `cb` is replaced.
+    static func withSignInSheet(_ url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (parts.queryItems ?? []).filter { $0.name != "signin" && $0.name != "cb" }
+        items.append(URLQueryItem(name: "signin", value: "sheet"))
+        items.append(URLQueryItem(name: "cb", value: sheetCallback))
+        parts.queryItems = items
+        return parts.url ?? url
+    }
+
+    /// The page asks for the sign-in sheet: a move to `publik-signin:…`. The view cancels every such move.
+    static func isSheetRequest(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "publik-signin"
+    }
+
+    /// The page to open in the sign-in sheet, from `publik-signin://oauth?url=<address>`: only an address that starts
+    /// with https://publikhq.com/signin-popup? (no user name, no password, no other port, the path /signin-popup).
+    /// nil for anything else: then no sheet opens.
+    static func sheetURL(from request: URL) -> URL? {
+        guard isSheetRequest(request), request.host?.lowercased() == "oauth",
+              let items = URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        let values = items.filter { $0.name == "url" }.compactMap(\.value)
+        guard values.count == 1, let text = values.first, text.hasPrefix(sheetPagePrefix),
+              !text.contains(where: { $0.isWhitespace || $0 == "\\" }),
+              let url = URL(string: text), url.scheme == "https", url.host == host, url.port == nil,
+              url.user == nil, url.password == nil, url.path == "/signin-popup"
+        else { return nil }
+        return url
+    }
 }
 
 /// Sign in with publik inside the app: publik's /embed/claim/<code> page in a full-screen WKWebView.
@@ -250,11 +297,15 @@ enum PublikEmbed {
 ///   - no browser opens: the view never gives a URL to another app (no UIApplication.open, no Safari
 ///     sheet). A link that asks for a new window loads in this same view;
 ///   - https only: every other address (mailto:, tel:, an app's own scheme) goes nowhere;
+///   - Google and GitHub (1.0.11): the page's move to publik-signin://oauth?url=… never happens. The view
+///     opens the address in the system sign-in sheet (ASWebAuthenticationSession), only for the page itself
+///     and only when it is publik's /signin-popup page (PublikEmbed.sheetURL). The page waits for the result
+///     by itself. When the sheet ends (Continue, or Cancel), nothing else changes here;
 ///   - it keeps nothing: a website data store in memory only, so no cookie or session of publik stays
 ///     on the phone after the view closes;
 ///   - it ends with `.done` when the page reaches https://publikhq.com/embed/done (or a path under it),
 ///     and with `.closed` when the person taps Close. The gate then reads GET /wallet again.
-final class PublikSignInViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class PublikSignInViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, ASWebAuthenticationPresentationContextProviding {
     enum Result: String { case done, closed }
 
     private let startURL: URL
@@ -263,6 +314,9 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
     private var urlObservation: NSKeyValueObservation?
     /// The page asked for /embed/done: the sign-in is over, also when that page then fails to load.
     private var reachedDone = false
+    /// The system sign-in sheet for Google or GitHub, while it is open, and its id (an old sheet's end changes nothing).
+    private var sheet: ASWebAuthenticationSession?
+    private var sheetID: UUID?
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let message = UILabel()
 
@@ -354,7 +408,7 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
 
     @objc private func closeTapped() { finish(.closed) }
 
-    /// Closes the view and reports how it ended, once.
+    /// Closes the view and reports how it ended, once. A sign-in sheet that is still open closes first.
     func finish(_ result: Result) {
         guard let onEnd else { return }
         self.onEnd = nil
@@ -365,17 +419,72 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
             web.navigationDelegate = nil
             web.uiDelegate = nil
         }
-        if let presenter = presentingViewController {
+        let sheetWasOpen = sheet != nil
+        cancelSheet()
+        guard let presenter = presentingViewController else { return onEnd(result) }
+        // The presenter dismisses every screen above it, the sheet too. A short wait first lets the sheet start its
+        // own dismissal, so the two do not run at the same time.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (sheetWasOpen ? 0.4 : 0)) {
             presenter.dismiss(animated: true) { onEnd(result) }
-        } else {
-            onEnd(result)
         }
+    }
+
+    // MARK: The system sign-in sheet (Google and GitHub)
+
+    /// Opens publik's /signin-popup page in the system sign-in sheet. It shares the Safari sign-in of the iPhone
+    /// (prefersEphemeralWebBrowserSession = false), so a person who is signed in to Google there signs in faster.
+    /// It ends at kneecap://publik-signin-done (publik's Continue) or when the person cancels it. Either way this view
+    /// changes nothing: the page in it asks publik for the result by itself, and it has its own Cancel.
+    private func openSheet(_ page: URL) {
+        cancelSheet() // one sheet at a time
+        let id = UUID()
+        let onSheetEnd: ASWebAuthenticationSession.CompletionHandler = { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self, self.sheetID == id else { return }
+                self.sheet = nil
+                self.sheetID = nil
+            }
+        }
+        let session: ASWebAuthenticationSession
+        if #available(iOS 17.4, *) {
+            session = ASWebAuthenticationSession(url: page, callback: ASWebAuthenticationSession.Callback.customScheme(PublikEmbed.sheetCallbackScheme), completionHandler: onSheetEnd)
+        } else {
+            session = ASWebAuthenticationSession(url: page, callbackURLScheme: PublikEmbed.sheetCallbackScheme, completionHandler: onSheetEnd)
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = false
+        sheet = session
+        sheetID = id
+        if !session.start(), sheetID == id {
+            sheet = nil
+            sheetID = nil
+        }
+    }
+
+    /// Closes the sign-in sheet, if one is open.
+    private func cancelSheet() {
+        let open = sheet
+        sheet = nil
+        sheetID = nil
+        open?.cancel()
+    }
+
+    /// The sheet shows over this view's window (the view is on the screen when the person presses a button).
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        view.window ?? presentingViewController?.view.window ?? ASPresentationAnchor()
     }
 
     // MARK: WKNavigationDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        // "Continue with Google" or "Continue with GitHub": the page moves to publik-signin://oauth?url=…. The move never
+        // happens. The sheet opens only for the page itself (the main frame) and only on publik's /signin-popup page.
+        if PublikEmbed.isSheetRequest(url) {
+            decisionHandler(.cancel)
+            if navigationAction.targetFrame?.isMainFrame == true, let page = PublikEmbed.sheetURL(from: url) { openSheet(page) }
+            return
+        }
         let scheme = url.scheme?.lowercased() ?? ""
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         if scheme == "https" {

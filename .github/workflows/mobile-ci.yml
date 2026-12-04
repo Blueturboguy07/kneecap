@@ -62,7 +62,8 @@ on:
     paths-ignore:
       - "*.md"
   pull_request:
-    branches: [main]
+    # signin-gate: a pull request into the release branch runs the same checks.
+    branches: [main, signin-gate]
     paths-ignore:
       - "*.md"
   workflow_dispatch: {}
@@ -75,6 +76,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # 1.0.11: the address rules of the iOS sign-in view (enum PublikEmbed), run as Swift: the page gets
+      # signin=sheet&cb=kneecap://publik-signin-done, and a publik-signin://oauth?url=... request opens the system
+      # sign-in sheet only for https://publikhq.com/signin-popup?... (apps/mobile/scripts/publik-embed-test.swift).
+      - name: "Sign-in sheet: the PublikEmbed address rules (Swift)"
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/publik-embed-test"
+          mkdir -p "$OUT"
+          sed -n '/^enum PublikEmbed {/,/^}/p' ios/App/App/PublikGatePlugin.swift > "$OUT/PublikEmbed.swift"
+          grep -q 'static func sheetURL(from request: URL) -> URL?' "$OUT/PublikEmbed.swift" || { echo "::error::enum PublikEmbed was not found in PublikGatePlugin.swift."; exit 1; }
+          xcrun swiftc -parse-as-library "$OUT/PublikEmbed.swift" scripts/publik-embed-test.swift -o "$OUT/run"
+          "$OUT/run"
 
       - name: Install Bun
         uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
