@@ -114,6 +114,18 @@ then the editor opens. The editor waits at most 1.5 s for `showFirstRun()`
   reads GET /wallet again (`claim_state: "claimed"` passes it). The gate does
   not read the wallet while the view is open. In required mode there is no
   other way past the screen.
+- **Google and GitHub** (iOS, 1.0.11): Google and GitHub refuse to sign in
+  inside an app's web view. The iOS view loads the page with
+  `?signin=sheet&cb=kneecap://publik-signin-done` (`kneecap` is the app's
+  URL scheme, Info.plist `CFBundleURLTypes`). publik then shows "Continue
+  with Google", "Continue with GitHub" and "Use my email and password". A
+  press moves the page to `publik-signin://oauth?url=<address>`. The view
+  cancels that move and opens the address in the system sign-in sheet
+  (`ASWebAuthenticationSession`), only when it starts with
+  `https://publikhq.com/signin-popup?` (`PublikEmbed.sheetURL`). Continue on
+  publik's page moves to `kneecap://publik-signin-done`, which ends the
+  sheet; the page in the view then finishes by itself. A cancelled sheet
+  changes nothing. Android keeps the old page (no `?signin=sheet`).
 - **Settings** (the "Settings" button on the home screen,
   `src/app/settings-screen.tsx`):
   - **Sign in with publik** (optional mode, signed out).

@@ -288,7 +288,7 @@ describe("HIGH 1: both native exporters place positions in the size the EDL name
 });
 
 describe("1.0.8 and later: one version everywhere", () => {
-	// Each release pins its own number in its own test (1.0.10: embedded-signin.test.ts). Here: 1.0.8 or later,
+	// Each release pins its own number in its own test (1.0.11: signin-sheet.test.ts). Here: 1.0.8 or later,
 	// build 10 or later, the same in iOS, Android and the publik gate.
 	it("iOS, Android and the publik gate say the same version (1.0.8 or later) and build (10 or later)", () => {
 		const pbx = raw("apps/mobile/ios/App/App.xcodeproj/project.pbxproj");
