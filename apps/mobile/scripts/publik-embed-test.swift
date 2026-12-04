@@ -1,7 +1,7 @@
 // The rules of the iOS sign-in view's addresses (enum PublikEmbed in apps/mobile/ios/App/App/PublikGatePlugin.swift),
 // run as Swift. CI (.github/workflows/mobile-ci.yml, iOS job) copies the enum out of the plugin (it needs only
 // Foundation), compiles it with this file and runs it:
-//   sed -n '/^enum PublikEmbed {/,/^}/p' ios/App/App/PublikGatePlugin.swift > PublikEmbed.swift
+//   { echo "import Foundation"; sed -n '/^enum PublikEmbed {/,/^}/p' ios/App/App/PublikGatePlugin.swift; } > PublikEmbed.swift
 //   swiftc -parse-as-library PublikEmbed.swift scripts/publik-embed-test.swift -o publik-embed-test && ./publik-embed-test
 // It prints one line per check and exits 1 when a check fails.
 import Foundation

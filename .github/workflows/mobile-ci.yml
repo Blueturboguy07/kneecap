@@ -86,7 +86,7 @@ jobs:
           set -euo pipefail
           OUT="$RUNNER_TEMP/publik-embed-test"
           mkdir -p "$OUT"
-          sed -n '/^enum PublikEmbed {/,/^}/p' ios/App/App/PublikGatePlugin.swift > "$OUT/PublikEmbed.swift"
+          { echo "import Foundation"; sed -n '/^enum PublikEmbed {/,/^}/p' ios/App/App/PublikGatePlugin.swift; } > "$OUT/PublikEmbed.swift"
           grep -q 'static func sheetURL(from request: URL) -> URL?' "$OUT/PublikEmbed.swift" || { echo "::error::enum PublikEmbed was not found in PublikGatePlugin.swift."; exit 1; }
           xcrun swiftc -parse-as-library "$OUT/PublikEmbed.swift" scripts/publik-embed-test.swift -o "$OUT/run"
           "$OUT/run"
