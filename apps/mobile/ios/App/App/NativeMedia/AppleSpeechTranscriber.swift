@@ -163,7 +163,7 @@ public enum AppleSpeechTranscriber {
 		languageHint: String?,
 		completion: @escaping (Result<[String: Any], AppleSpeechTranscriberError>) -> Void
 	) {
-		let localeId = languageHint ?? "en-US"
+		let localeId = languageHint ?? SFSpeechRecognizer()?.locale.identifier ?? "en-US"
 		if #available(iOS 26.0, macOS 26.0, *) {
 			Task {
 				do {
