@@ -273,10 +273,11 @@ function webSignIn(url: string): Promise<SignInViewResult> {
 		};
 		const onMessage = (event: MessageEvent) => {
 			if (event.origin !== origin || event.source !== frame.contentWindow) return;
-			const data = event.data as { source?: unknown; type?: unknown } | null;
-			if (!data || data.source !== "publik") return;
-			if (data.type === "done") end("done");
-			else if (data.type === "close") end("closed");
+			const data: unknown = event.data;
+			if (typeof data !== "object" || data === null || !("source" in data) || data.source !== "publik") return;
+			const type = "type" in data ? data.type : undefined;
+			if (type === "done") end("done");
+			else if (type === "close") end("closed");
 		};
 		window.addEventListener("message", onMessage);
 		close.addEventListener("click", () => end("closed"));
