@@ -65,10 +65,10 @@ describe("App Store rule 2.1: no control that does nothing, no placeholder text"
 		expect(shell).not.toContain('"template"');
 	});
 
-	it("the Edit panel has no Reverse switch and the Captions panel has no Language choice (neither reached the video)", () => {
+	it("the Edit panel has no Reverse switch, and the Language choice of the Captions panel reaches the transcriber", () => {
 		expect(read("packages/mobile-ui/src/components/panels/edit-panel.tsx")).not.toMatch(/label="Reverse"/);
 		const captions = read("packages/mobile-ui/src/components/panels/captions-panel.tsx");
-		expect(captions).not.toMatch(/Caption language|label: "Spanish"/);
+		expect(captions).toContain("languageHint: language || undefined");
 	});
 
 	it("the Export sheet has only real controls: resolution, frame rate, quality, Export video and the result buttons", () => {

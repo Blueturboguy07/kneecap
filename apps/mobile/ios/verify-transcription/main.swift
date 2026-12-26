@@ -52,6 +52,11 @@ check((tokens[2]["confidence"] as! Double) == 0.8, "real confidence passes throu
 let empty = AppleSpeechTranscriber.wireResult(words: [], fullText: "")
 check((empty["segments"] as! [[String: Any]]).isEmpty, "zero words -> empty segments (contract's no-speech case)")
 
+// The spoken language when the person chose none: the language of the phone.
+check(AppleSpeechTranscriber.phoneLocaleId(preferredLanguages: ["de-DE", "en-US"]) == "de-DE", "a German phone gets German captions")
+check(AppleSpeechTranscriber.phoneLocaleId(preferredLanguages: ["en-DE"]) == "en-US", "an English phone in Germany gets en-US")
+check(AppleSpeechTranscriber.phoneLocaleId(preferredLanguages: ["xx-XX"]) == "en-US", "a language Apple does not have gets en-US")
+
 // --- 2. Live on-device recognition against generated speech ---
 print("== 2. LIVE recognition: say-generated speech -> AppleSpeechTranscriber ==")
 let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-verify-stt-\(UUID().uuidString)")
