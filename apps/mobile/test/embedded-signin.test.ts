@@ -10,7 +10,7 @@
  *  - the seam (publik-host.ts): the sign-in goes to openSignIn, never to the
  *    in-app browser (openBrowser stays for Settings pages only);
  *  - the words of the sign-in screen.
- * The version of the release is pinned in signin-sheet.test.ts (1.0.11).
+ * The version of the release is pinned in signin-sheet.test.ts (1.0.12).
  *
  * Run: bun test apps/mobile/test
  */
@@ -181,4 +181,4 @@ describe("1.0.10: the seam sends the sign-in to the app's view, never to a brows
 	});
 });
 
-// The version of each release is pinned in its own test: 1.0.11 in signin-sheet.test.ts.
+// The version of each release is pinned in its own test: 1.0.12 in signin-sheet.test.ts.
