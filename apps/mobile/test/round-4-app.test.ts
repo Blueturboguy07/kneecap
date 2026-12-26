@@ -420,14 +420,14 @@ describe("item 8: speech recognition on this phone only; the permission only at 
 		// The panel calls the action only from the Generate button.
 		const panel = code("packages/mobile-ui/src/components/panels/captions-panel.tsx");
 		expect([...panel.matchAll(/generateCaptions\(/g)].length).toBe(1);
-		expect(between(panel, "const handleGenerate = () => {", "return (")).toContain("generateCaptions({ editor, stylePresetId: stylePreset })");
+		expect(between(panel, "const handleGenerate = () => {", "return (")).toContain("generateCaptions({ editor, stylePresetId: stylePreset,");
 		expect(panel).toContain("onClick={handleGenerate}");
 	});
 
 	it("Generate: no sound gives a plain message and no transcription; a phone without on-device recognition gets the new plain message", async () => {
 		const actions = (await import(join(REPO, "packages/mobile-ui/src/editor/captions-actions.ts"))) as {
 			CAPTION_MESSAGES: Record<string, string>;
-			generateCaptionsForClip: (args: { editor: unknown; stylePresetId: string }) => Promise<unknown>;
+			generateCaptionsForClip: (args: { editor: unknown; stylePresetId: string; languageHint?: string }) => Promise<unknown>;
 		};
 		expect(actions.CAPTION_MESSAGES.unsupported).toBe(NEW_MESSAGE);
 		expect(NEW_MESSAGE.split(/\s+/).length).toBeLessThanOrEqual(20);
@@ -465,6 +465,14 @@ describe("item 8: speech recognition on this phone only; the permission only at 
 			// Sound, but this phone has no on-device recognition (UNSUPPORTED): the new plain message.
 			await expect(actions.generateCaptionsForClip({ editor: editorWith([video()], true), stylePresetId: "classic" })).rejects.toThrow(NEW_MESSAGE);
 			expect(calls).toBe(1);
+			// The chosen language reaches the transcriber (German speech became English words).
+			let hint: string | undefined;
+			bridge.transcribe = (...args: unknown[]) => {
+				hint = (args[0] as { opts: { languageHint?: string } }).opts.languageHint;
+				return original.apply(bridge, args);
+			};
+			await expect(actions.generateCaptionsForClip({ editor: editorWith([video()], true), stylePresetId: "classic", languageHint: "de-DE" })).rejects.toThrow(NEW_MESSAGE);
+			expect(hint).toBe("de-DE");
 		} finally {
 			bridge.transcribe = original;
 			paths.__resetNativeMediaPathResolverForTests();

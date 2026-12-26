@@ -158,12 +158,14 @@ public enum AppleSpeechTranscriber {
 	///      workaround — feed the file as PCM buffers through
 	///      `SFSpeechAudioBufferRecognitionRequest` with partials on,
 	///      keeping the richest transcription seen.
+	///
+	/// No `languageHint` means the language of the phone (`phoneLocaleId`).
 	static func recognize(
 		audioFileURL url: URL,
 		languageHint: String?,
 		completion: @escaping (Result<[String: Any], AppleSpeechTranscriberError>) -> Void
 	) {
-		let localeId = languageHint ?? "en-US"
+		let localeId = languageHint ?? phoneLocaleId()
 		if #available(iOS 26.0, macOS 26.0, *) {
 			Task {
 				do {
@@ -177,6 +179,18 @@ public enum AppleSpeechTranscriber {
 		} else {
 			recognizeWithBufferRequest(url: url, localeId: localeId, completion: completion)
 		}
+	}
+
+	/// The first language of the phone; "en-US" for every English phone and
+	/// for a language Apple's recognizer does not have.
+	/// `Locale.preferredLanguages`, not `Locale.current`: the app has English
+	/// texts only, so on a German phone `Locale.current` (and the default of
+	/// `SFSpeechRecognizer()`) is "en_DE", and German speech became English words.
+	static func phoneLocaleId(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+		guard let first = preferredLanguages.first, first != "en", !first.hasPrefix("en-"),
+			SFSpeechRecognizer(locale: Locale(identifier: first)) != nil
+		else { return "en-US" }
+		return first
 	}
 
 	/// iOS 26+ engine: SpeechAnalyzer + SpeechTranscriber with audio time
@@ -358,6 +372,9 @@ public enum AppleSpeechTranscriber {
 				if !bestWords.isEmpty {
 					print("[kneecap-stt] buffer engine errored (\(error.localizedDescription)) — salvaging \(bestWords.count) partial words")
 					finish(.success(wireResult(words: bestWords, fullText: bestText)))
+				} else if (error as NSError).domain == "kAFAssistantErrorDomain", (error as NSError).code == 1110 {
+					// "No speech detected" (music, noise): no words, not a failure.
+					finish(.success(wireResult(words: [], fullText: "")))
 				} else {
 					finish(.failure(.recognitionFailed(error.localizedDescription)))
 				}

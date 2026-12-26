@@ -199,9 +199,12 @@ export function collectTranscriptionJobs({
 export async function generateCaptionsForClip({
 	editor,
 	stylePresetId,
+	languageHint,
 }: {
 	editor: EditorCore;
 	stylePresetId: string;
+	/** The spoken language ("de-DE"); left out = the language of the phone. */
+	languageHint?: string;
 }): Promise<GenerateCaptionsResult | null> {
 	const tracks = editor.scenes.getActiveScene().tracks;
 	const hasAnyVideo = tracks.main.elements.some(
@@ -258,7 +261,7 @@ export async function generateCaptionsForClip({
 						codec: "",
 						frameRate: null,
 					} satisfies MediaHandle,
-					opts: { modelSize: "tiny" },
+					opts: { modelSize: "tiny", languageHint },
 				})) {
 					segments.push(segment);
 				}
@@ -322,11 +325,14 @@ export async function generateCaptionsForClip({
 export async function generateCaptions({
 	editor,
 	stylePresetId,
+	languageHint,
 }: {
 	editor: EditorCore;
 	stylePresetId: string;
+	/** The spoken language ("de-DE"); left out = the language of the phone. */
+	languageHint?: string;
 }): Promise<GenerateCaptionsResult | null> {
-	return generateCaptionsForClip({ editor, stylePresetId });
+	return generateCaptionsForClip({ editor, stylePresetId, languageHint });
 }
 
 /** Developer harness only (the app never calls it, see generateCaptions).
