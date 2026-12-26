@@ -173,6 +173,7 @@ public enum AppleSpeechTranscriber {
 					completion(.success(payload))
 				} catch {
 					print("[kneecap-stt] SpeechAnalyzer path failed (\(error)) — falling back to SFSpeech buffer path")
+					await installDictationModel(localeId: localeId)
 					recognizeWithBufferRequest(url: url, localeId: localeId, completion: completion)
 				}
 			}
@@ -295,6 +296,23 @@ public enum AppleSpeechTranscriber {
 		}
 		let added = try await AssetInventory.reserve(locale: locale)
 		print("[kneecap-stt] SpeechAnalyzer: reserved locale \(locale.identifier) (new: \(added))")
+	}
+
+	/// The old engine uses the dictation model. On iOS 26 the app can download it
+	/// when the phone does not have it for this language; a failure here is only
+	/// logged, and the old engine then reports the missing model.
+	@available(iOS 26.0, macOS 26.0, *)
+	static func installDictationModel(localeId: String) async {
+		guard SFSpeechRecognizer(locale: Locale(identifier: localeId))?.supportsOnDeviceRecognition == false,
+			let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeId))
+		else { return }
+		do {
+			let module = DictationTranscriber(locale: locale, preset: .longDictation)
+			try await AssetInventory.assetInstallationRequest(supporting: [module])?.downloadAndInstall()
+			print("[kneecap-stt] dictation model for \(locale.identifier) is installed")
+		} catch {
+			print("[kneecap-stt] dictation model for \(locale.identifier) did not install: \(error)")
+		}
 	}
 
 	/// Pre-26 engine: the buffer-request workaround. Partials ON and the
