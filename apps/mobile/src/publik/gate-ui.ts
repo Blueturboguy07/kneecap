@@ -6,17 +6,23 @@
  * a phone that is signed in passes without a screen; until then, the gate
  * shows. With PUBLIK_GATE_MODE=optional there is no screen here.
  * The words come from gateScreen() in ./publik.ts and are not changed here.
+ * "Sign in with publik" shows publik's sign-in page in the app's own sign-in
+ * view (host.signIn: a full-screen web view over the app). No browser opens.
  */
 import "./gate.css";
 import { gateScreen, startPublik, type GateAction, type GateScreen, type GateUI } from "./publik";
 
+/** The sign-in view inside the app: resolves when it closes ("done" at /embed/done, "closed" by the person). */
+export type SignInView = (embedUrl: string) => Promise<"done" | "closed">;
+
 /**
- * Draws one screen at a time into `container`. Each button resolves show() with its action.
+ * Draws one screen at a time into `container`. Each button resolves show() with its action. `signIn` shows the
+ * sign-in page inside the app (never a browser).
  * `first`: a screen that shows at once, before the gate asks for a screen (after Sign out: the sign-in screen
  * while publik sets up the new key). A tap on it is kept: the gate's next screen with the same button takes
  * the tap at once (that screen does not show). Any other next screen drops the tap.
  */
-export function domGateUI(container: HTMLElement, openUrl: (url: string) => void, first?: GateScreen): GateUI {
+export function domGateUI(container: HTMLElement, signIn: SignInView, first?: GateScreen): GateUI {
 	/** The tap on the `first` screen, kept for the gate's next screen. */
 	let early: GateAction | null = null;
 	const ui: GateUI = {
@@ -70,7 +76,7 @@ export function domGateUI(container: HTMLElement, openUrl: (url: string) => void
 				if (!signal.aborted) container.replaceChildren(root);
 			});
 		},
-		openUrl,
+		signIn,
 	};
 	if (first) {
 		void ui.show(first, new AbortController().signal).then((action) => {
@@ -85,9 +91,7 @@ export async function runPublik(): Promise<void> {
 	const container = document.getElementById("app") ?? document.body;
 	const { getPublikHost } = await import("@kneecap/native-bridge/publik-host");
 	const host = getPublikHost();
-	const ui = domGateUI(container, (url) => {
-		host.openUrl({ url }).catch((err: unknown) => console.error("publik: could not open the sign-in page:", err));
-	});
+	const ui = domGateUI(container, (url) => host.signIn({ url }));
 	await startPublik(ui, host);
 	const loading = document.createElement("p");
 	loading.textContent = "Loading…";
@@ -98,7 +102,7 @@ export async function runPublik(): Promise<void> {
  * Settings > Sign out with PUBLIK_GATE_MODE=required (blind test 1.0.7, item 5). Before 1.0.8 the app loaded
  * again after Sign out: index.html's blank "Loading…" showed for 2-3 s while the app started and publik set up
  * the new key. Now the sign-in screen shows at once, over the app, with no new load. The gate then runs as at
- * app start (ensureSignedIn); a tap on the first screen opens the publik page when the new key is there.
+ * app start (ensureSignedIn); a tap on the first screen shows the sign-in view when the new key is there.
  * When the person is signed in again, the gate goes and the app (Settings) shows again.
  */
 export async function showGateAfterSignOut(): Promise<void> {
@@ -108,15 +112,13 @@ export async function showGateAfterSignOut(): Promise<void> {
 	document.body.append(layer);
 	// The app stays under the gate: no tap and no screen reader reaches it.
 	app?.setAttribute("inert", "");
-	let open: (url: string) => void = () => {};
+	let view: SignInView = async () => "closed";
 	// At once, before anything waits: the sign-in screen (the words of gateScreen()).
-	const ui = domGateUI(layer, (url) => open(url), gateScreen("sign_in", null));
+	const ui = domGateUI(layer, (url) => view(url), gateScreen("sign_in", null));
 	try {
 		const { getPublikHost } = await import("@kneecap/native-bridge/publik-host");
 		const host = getPublikHost();
-		open = (url) => {
-			host.openUrl({ url }).catch((err: unknown) => console.error("publik: could not open the sign-in page:", err));
-		};
+		view = (url) => host.signIn({ url });
 		await startPublik(ui, host);
 	} catch (err) {
 		// The gate stopped without a sign-in: start the app again, so the gate shows (the path before 1.0.8).

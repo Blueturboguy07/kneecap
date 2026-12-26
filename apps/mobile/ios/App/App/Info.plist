@@ -31,9 +31,23 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>publik kneecap makes captions from the speech in your clips. Speech recognition runs on this phone.</string>
 	<!-- No camera or microphone strings: no code uses them (App Store
-	     guideline 5.1.1(iii)). No URL types: the M1 spike's kneecap-spike://
-	     scheme is a developer tool, added to Debug builds only by the
-	     "Debug-only items" build phase (project.pbxproj). -->
+	     guideline 5.1.1(iii)). The M1 spike's kneecap-spike:// scheme is a
+	     developer tool, added to Debug builds only by the "Debug-only items"
+	     build phase (project.pbxproj). -->
+	<!-- The app's own URL scheme (1.0.11): publik's page ends the Google and
+	     GitHub sign-in sheet (ASWebAuthenticationSession) at
+	     kneecap://publik-signin-done. PublikGatePlugin.swift, PublikEmbed. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.kneecap.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kneecap</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Export compliance: the only encryption is HTTPS through the OS
 	     (URLSession / WKWebView), which is exempt. -->
 	<key>ITSAppUsesNonExemptEncryption</key>

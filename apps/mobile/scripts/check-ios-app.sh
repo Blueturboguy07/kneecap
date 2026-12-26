@@ -14,6 +14,8 @@
 #     open this app's own Settings page is
 #     UIApplication.openSettingsURLString; its text is in UIKit, not in
 #     the app, so this check does not see it;
+#   - the app's own URL scheme kneecap (1.0.11): publik's page ends the
+#     Google and GitHub sign-in sheet at kneecap://publik-signin-done;
 #   - Release: no developer tools (spike.html, spike-assets, Fixtures, the
 #     kneecap-spike URL scheme) and no NSAllowsLocalNetworking. Debug: the
 #     kneecap-spike URL scheme and NSAllowsLocalNetworking are there (the
@@ -63,6 +65,9 @@ if grep -rliaE 'photos-redirect|prefs:' "$APP"; then
 fi
 
 has_spike_scheme() { /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" "$PLIST" 2>/dev/null | grep -q kneecap-spike; }
+# The scheme kneecap itself (a whole entry, not kneecap-spike).
+has_app_scheme() { plutil -extract CFBundleURLTypes json -o - "$PLIST" 2>/dev/null | grep -q '"kneecap"'; }
+has_app_scheme || bad "the app has no kneecap URL scheme (the Google and GitHub sign-in sheet ends at kneecap://publik-signin-done)"
 has_local_networking() { /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsLocalNetworking" "$PLIST" 2>/dev/null | grep -q true; }
 if [ "$CONFIG" = "Release" ]; then
 	for item in public/spike.html public/spike-assets Fixtures; do
@@ -75,5 +80,5 @@ else
 	has_local_networking || bad "a Debug app has no NSAllowsLocalNetworking (the Debug-only items build phase did not run)"
 fi
 
-if [ "$fail" -eq 0 ]; then echo "iOS app OK ($CONFIG): iPhone only, arm64, no encryption, no camera/mic strings, privacy manifest, no other app's name, no private URL scheme"; fi
+if [ "$fail" -eq 0 ]; then echo "iOS app OK ($CONFIG): iPhone only, arm64, no encryption, no camera/mic strings, privacy manifest, no other app's name, no private URL scheme, the kneecap URL scheme"; fi
 exit "$fail"

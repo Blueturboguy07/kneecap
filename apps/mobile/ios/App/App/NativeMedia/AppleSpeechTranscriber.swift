@@ -158,12 +158,14 @@ public enum AppleSpeechTranscriber {
 	///      workaround — feed the file as PCM buffers through
 	///      `SFSpeechAudioBufferRecognitionRequest` with partials on,
 	///      keeping the richest transcription seen.
+	///
+	/// No `languageHint` means the language of the phone (`phoneLocaleId`).
 	static func recognize(
 		audioFileURL url: URL,
 		languageHint: String?,
 		completion: @escaping (Result<[String: Any], AppleSpeechTranscriberError>) -> Void
 	) {
-		let localeId = languageHint ?? "en-US"
+		let localeId = languageHint ?? phoneLocaleId()
 		if #available(iOS 26.0, macOS 26.0, *) {
 			Task {
 				do {
@@ -171,12 +173,25 @@ public enum AppleSpeechTranscriber {
 					completion(.success(payload))
 				} catch {
 					print("[kneecap-stt] SpeechAnalyzer path failed (\(error)) — falling back to SFSpeech buffer path")
+					await installDictationModel(localeId: localeId)
 					recognizeWithBufferRequest(url: url, localeId: localeId, completion: completion)
 				}
 			}
 		} else {
 			recognizeWithBufferRequest(url: url, localeId: localeId, completion: completion)
 		}
+	}
+
+	/// The first language of the phone; "en-US" for every English phone and
+	/// for a language Apple's recognizer does not have.
+	/// `Locale.preferredLanguages`, not `Locale.current`: the app has English
+	/// texts only, so on a German phone `Locale.current` (and the default of
+	/// `SFSpeechRecognizer()`) is "en_DE", and German speech became English words.
+	static func phoneLocaleId(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+		guard let first = preferredLanguages.first, first != "en", !first.hasPrefix("en-"),
+			SFSpeechRecognizer(locale: Locale(identifier: first)) != nil
+		else { return "en-US" }
+		return first
 	}
 
 	/// iOS 26+ engine: SpeechAnalyzer + SpeechTranscriber with audio time
@@ -283,6 +298,23 @@ public enum AppleSpeechTranscriber {
 		print("[kneecap-stt] SpeechAnalyzer: reserved locale \(locale.identifier) (new: \(added))")
 	}
 
+	/// The old engine uses the dictation model. On iOS 26 the app can download it
+	/// when the phone does not have it for this language; a failure here is only
+	/// logged, and the old engine then reports the missing model.
+	@available(iOS 26.0, macOS 26.0, *)
+	static func installDictationModel(localeId: String) async {
+		guard SFSpeechRecognizer(locale: Locale(identifier: localeId))?.supportsOnDeviceRecognition == false,
+			let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeId))
+		else { return }
+		do {
+			let module = DictationTranscriber(locale: locale, preset: .longDictation)
+			try await AssetInventory.assetInstallationRequest(supporting: [module])?.downloadAndInstall()
+			print("[kneecap-stt] dictation model for \(locale.identifier) is installed")
+		} catch {
+			print("[kneecap-stt] dictation model for \(locale.identifier) did not install: \(error)")
+		}
+	}
+
 	/// Pre-26 engine: the buffer-request workaround. Partials ON and the
 	/// richest transcription kept — on-device file recognition is known to
 	/// deliver good partials and then a poorer (even empty) final.
@@ -358,6 +390,9 @@ public enum AppleSpeechTranscriber {
 				if !bestWords.isEmpty {
 					print("[kneecap-stt] buffer engine errored (\(error.localizedDescription)) — salvaging \(bestWords.count) partial words")
 					finish(.success(wireResult(words: bestWords, fullText: bestText)))
+				} else if (error as NSError).domain == "kAFAssistantErrorDomain", (error as NSError).code == 1110 {
+					// "No speech detected" (music, noise): no words, not a failure.
+					finish(.success(wireResult(words: [], fullText: "")))
 				} else {
 					finish(.failure(.recognitionFailed(error.localizedDescription)))
 				}

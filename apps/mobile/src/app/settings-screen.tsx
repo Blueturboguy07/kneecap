@@ -2,9 +2,9 @@
  * Settings: the publik account and usage counting (src/publik/publik.ts).
  *
  * Rows, in both gate modes (PUBLIK_GATE_MODE, vite.config.ts):
- *  - signed out (optional mode): "Sign in with publik". It opens the publik
- *    sign-in page in the in-app browser; the app checks every 3 s and when it
- *    comes back to the front.
+ *  - signed out (optional mode): "Sign in with publik". It shows the publik
+ *    sign-in page inside the app (the sign-in view: a full-screen web view of
+ *    the app, no browser); when the view closes, the app asks publik again.
  *  - signed in: who is signed in, and "Sign out". In required mode the gate
  *    then shows at once, over the app (gate-ui.ts, showGateAfterSignOut).
  *    The status ("publik is not reachable now") is checked again when the
@@ -20,9 +20,9 @@
  *    Store guideline 5.1.1(i)).
  *  - "Licenses": the third-party software and its licenses (licenses-screen.tsx).
  *
- * The publik pages that open here are publik's in-app pages: no site menu,
- * footer, prices or plan links (publik.ts: SUPPORT_URL, PRIVACY_URL and
- * DELETE_ACCOUNT_URL).
+ * The publik pages that open here in the in-app browser are publik's in-app
+ * pages: no site menu, footer, prices or plan links (publik.ts: SUPPORT_URL,
+ * PRIVACY_URL and DELETE_ACCOUNT_URL). The sign-in never opens a browser.
  *
  * Sign out and Delete account act on this phone first (the key file goes,
  * usage counting stops); revoking the key at publik is best effort with a
@@ -90,10 +90,10 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
 		try {
 			const result = await signIn({
 				signal: abort.signal,
-				onWaiting: () => setNote("Waiting for you to sign in on the publik page."),
+				onWaiting: () => setNote(null),
 			});
 			if (result === "signed_in") setNote(null);
-			if (result === "timeout") setNote("No sign-in after 10 minutes. Tap Sign in with publik to try again.");
+			if (result === "not_signed_in") setNote("You are not signed in. Tap Sign in with publik to try again.");
 			if (result === "cancelled") setNote(null);
 		} catch (err) {
 			setNote(messageOf(err));

@@ -30,6 +30,18 @@ interface CaptionsPanelProps {
 
 const STYLES = CAPTION_STYLE_PRESETS.map((preset) => ({ id: preset.id, label: preset.name }));
 
+/** The spoken language. The first chip sends no language: the app then uses the
+ *  language of the phone (AppleSpeechTranscriber.swift, phoneLocaleId). */
+const LANGUAGES = [
+	{ id: "", label: "Phone language" },
+	{ id: "en-US", label: "English" },
+	{ id: "de-DE", label: "Deutsch" },
+	{ id: "es-ES", label: "Español" },
+	{ id: "fr-FR", label: "Français" },
+	{ id: "it-IT", label: "Italiano" },
+	{ id: "pt-BR", label: "Português" },
+];
+
 type GenerateState = "idle" | "generating" | "done" | "error";
 
 /**
@@ -55,6 +67,7 @@ type GenerateState = "idle" | "generating" | "done" | "error";
  */
 export function CaptionsPanel({ editor, onClose, onInserted, selectedCaption }: CaptionsPanelProps) {
 	const [stylePreset, setStylePreset] = useState(DEFAULT_CAPTION_STYLE_PRESET_ID);
+	const [language, setLanguage] = useState("");
 	const [state, setState] = useState<GenerateState>("idle");
 	// Local draft for the caption-text field: committing rewrites words and
 	// re-deriving the value from them normalizes whitespace, which ate the
@@ -70,7 +83,7 @@ export function CaptionsPanel({ editor, onClose, onInserted, selectedCaption }: 
 	const handleGenerate = () => {
 		setState("generating");
 		setErrorMessage(null);
-		generateCaptions({ editor, stylePresetId: stylePreset })
+		generateCaptions({ editor, stylePresetId: stylePreset, languageHint: language || undefined })
 			.then((result) => {
 				setState("done");
 				if (result && result.elementIds[0]) {
@@ -136,8 +149,10 @@ export function CaptionsPanel({ editor, onClose, onInserted, selectedCaption }: 
 				</span>
 			</button>
 			{state === "error" && errorMessage && <p className="cc-panel-note">{errorMessage}</p>}
-			{/* No Language choice (App Store rule 2.1, completeness): the choice never reached the
-			    transcriber, so it did nothing. */}
+			<div className="cc-param-row__head">
+				<span className="cc-param-row__label">Spoken language</span>
+			</div>
+			<ChipRow chips={LANGUAGES} activeIds={[language]} onSelect={setLanguage} />
 			<ChipRow
 				chips={STYLES}
 				activeIds={[stylePreset]}
