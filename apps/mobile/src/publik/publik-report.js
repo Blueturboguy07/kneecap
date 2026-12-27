@@ -31,7 +31,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-
 :host([floating]) .bug { width: 36px; height: 36px; }
 @media (pointer: coarse) { .bug::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; } }
 dialog { color-scheme: var(--pr-scheme); position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; flex-direction: column; overflow: hidden; -webkit-app-region: no-drag;
-  padding: env(safe-area-inset-top, 0px) 0 calc(env(safe-area-inset-bottom, 0px) + var(--pr-keys, 0px)); background: var(--pr-bg); color: var(--pr-text); font: 14px/20px var(--pr-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
+  padding: calc(env(safe-area-inset-top, 0px) + var(--pr-pan, 0px)) 0 calc(env(safe-area-inset-bottom, 0px) + var(--pr-keys, 0px)); background: var(--pr-bg); color: var(--pr-text); font: 14px/20px var(--pr-font, system-ui, -apple-system, "Segoe UI", sans-serif); }
 dialog[open] { display: flex; }
 dialog::backdrop { background: rgba(0, 0, 0, .5); -webkit-app-region: no-drag; }
 header { flex: none; display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; height: 56px; text-align: center; }
@@ -227,7 +227,12 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
       go.disabled = !state && draft.text.trim().length < LEAST
       go.setAttribute('aria-disabled', String(go.disabled || state === 'sending'))
     }
-    const keyboard = () => dialog.style.setProperty('--pr-keys', `${view.scale === 1 ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`)
+    // The keyboard covers the lower part of the page. For a field low on the page, an iPhone also moves the page up: it stays in the part that shows.
+    const keyboard = () => {
+      const pan = view.scale === 1 ? Math.max(0, view.offsetTop) : 0
+      dialog.style.setProperty('--pr-pan', `${pan}px`)
+      dialog.style.setProperty('--pr-keys', `${view.scale === 1 ? Math.max(0, innerHeight - view.height - pan) : 0}px`)
+    }
     // The keys and clicks of this page are not for the shortcuts of the app.
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut', 'pointerdown', 'mousedown', 'click', 'wheel', 'focusin', 'focusout', 'dragover', 'drop']) host.addEventListener(type, e => e.stopPropagation())
     dialog.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addPictures(e.clipboardData.files) } })
@@ -236,9 +241,9 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     const focus = () => { if (!/ios|android/.test(system) && matchMedia('(pointer: fine)').matches) what.focus() } // on a phone it opens the keyboard over the page
     // A dialog that the app opens now by itself (a welcome page after the start) must not cover this page.
     const above = new MutationObserver(list => { if (dialog.open && list.some(m => m.target.localName === 'dialog' && m.target.open)) { dialog.close(); dialog.showModal(); focus() } })
-    const gone = () => { if (page?.dialog === dialog) page = null; host.remove(); above.disconnect(); view?.removeEventListener('resize', keyboard) }
+    const gone = () => { if (page?.dialog === dialog) page = null; host.remove(); above.disconnect(); for (const type of ['resize', 'scroll']) view?.removeEventListener(type, keyboard) }
     dialog.addEventListener('close', () => { if (!dialog.open) gone() }) // Escape, and the back key on Android
-    view?.addEventListener('resize', keyboard)
+    for (const type of ['resize', 'scroll']) view?.addEventListener(type, keyboard)
 
     host.setAttribute('page', '')
     page = { host, dialog, mail, also, show, gone }
@@ -256,6 +261,7 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     const bridge = globalThis.publikReportBridge // Electron: see electron-preload.cjs
     if (given.errors === false && options.errors !== false) faults.length = 0 // what came before this call
     options = { ...options, ...bridge?.info, ...(bridge && { send: bridge.send, keep: bridge.keep }), ...given }
+    if (page) page.also.textContent = details() // the app gave its version or system after the page opened
     if (!options.slug) console.error('publik-report: write the slug of the app in APP_SLUG')
     if (bridge && !mount.wired) { mount.wired = true; Object.assign(draft, bridge.info.draft); bridge.onOpen(openReport) }
     if (given.target === null) return () => {} // no button: the app opens the page from its own menu

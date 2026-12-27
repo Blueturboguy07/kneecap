@@ -25,6 +25,8 @@ describe("Report a Bug", () => {
 		}
 		expect(read(IOS + "FirstRunView.swift")).toContain('.accessibilityLabel("Report a Bug")');
 		expect(read(ANDROID + "res/layout/activity_first_run.xml")).toContain("@string/publik_report_a_bug");
+		// The button lies in the padding: without this, Android cuts off a part of it.
+		expect(read(ANDROID + "res/layout/activity_first_run.xml")).toContain('android:clipToPadding="false"');
 	});
 
 	it("the page may call publik, and nothing else outside the app", () => {

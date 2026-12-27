@@ -10,12 +10,14 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@color/kneecapBg"
+    android:clipToPadding="false"
     android:paddingStart="24dp"
     android:paddingEnd="24dp"
     android:paddingTop="32dp"
     android:paddingBottom="24dp">
 
-    <!-- The circle is 36 dp in a touch area of 48 dp: 12 dp from the top and 16 dp from the right. -->
+    <!-- The circle is 36 dp in a touch area of 48 dp: 12 dp from the top and 16 dp from the right.
+         It lies in the padding, so the page must not clip to its padding. -->
     <ImageButton
         android:id="@+id/reportButton"
         android:layout_width="48dp"
