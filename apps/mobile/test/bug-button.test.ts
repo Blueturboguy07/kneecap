@@ -52,6 +52,20 @@ describe("Report a Bug", () => {
 		}
 	});
 
+	it("the keyboard of an iPhone does not cover Send Report", () => {
+		const code = /const keyboard = \(\) => \{([\s\S]*?)\n    \}\n/.exec(read(APP + "publik/publik-report.js"))?.[1] ?? "";
+		const set: Record<string, string> = {};
+		// The numbers of an iPhone 17 with the keyboard for the email field: iOS moved the page up by 265.
+		new Function("view", "innerHeight", "document", "dialog", "mail", code)(
+			{ scale: 1, offsetTop: 265, height: 498 },
+			609,
+			{ documentElement: { clientHeight: 874 } },
+			{ style: { setProperty: (name: string, value: string) => { set[name] = value; } } },
+			{ matches: () => false },
+		);
+		expect(set).toEqual({ "--pr-pan": "265px", "--pr-keys": "111px" });
+	});
+
 	it("names of files, folders and projects do not go into a report", () => {
 		expect(PublikReport.clean('Export failed: could not write /var/mobile/Containers/Data/Trip to Rome.mp4')).not.toMatch(/Rome|var/);
 		expect(PublikReport.clean('No project "Anna and Tom" at file:///private/var/a/IMG_0042.MOV')).not.toMatch(/Anna|IMG/);

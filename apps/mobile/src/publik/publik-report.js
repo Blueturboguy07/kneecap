@@ -231,7 +231,10 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     const keyboard = () => {
       const pan = view.scale === 1 ? Math.max(0, view.offsetTop) : 0
       dialog.style.setProperty('--pr-pan', `${pan}px`)
-      dialog.style.setProperty('--pr-keys', `${view.scale === 1 ? Math.max(0, innerHeight - view.height - pan) : 0}px`)
+      // While the page is up, innerHeight of an iPhone is only the part of the page from there on.
+      const whole = pan ? Math.max(innerHeight, document.documentElement.clientHeight) : innerHeight
+      dialog.style.setProperty('--pr-keys', `${view.scale === 1 ? Math.max(0, whole - view.height - pan) : 0}px`)
+      if (mail.matches(':focus')) fields.parentNode.scrollTop += Math.max(0, mail.getBoundingClientRect().bottom + 16 - fields.parentNode.getBoundingClientRect().bottom)
     }
     // The keys and clicks of this page are not for the shortcuts of the app.
     for (const type of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut', 'pointerdown', 'mousedown', 'click', 'wheel', 'focusin', 'focusout', 'dragover', 'drop']) host.addEventListener(type, e => e.stopPropagation())
