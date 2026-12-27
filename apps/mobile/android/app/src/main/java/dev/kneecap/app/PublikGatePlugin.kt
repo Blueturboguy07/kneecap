@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -33,9 +34,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -69,6 +72,10 @@ import kotlin.system.exitProcess
  *    ends the app;
  *  - the "foreground" event: the app came back to the front (for example
  *    when the Custom Tab of a Settings page closes);
+ *  - the "report" event: "Report a Bug" in the menu of the app's icon
+ *    (ReportShortcut), or the bug button of the sign-in view. The page is in
+ *    the web app. The event waits for the web app to listen;
+ *  - the back key: it closes the page "Report a Bug" first;
  *  - showFirstRun: kneecap's first-run screen (FirstRunActivity), once per
  *    install. The web app calls it AFTER the gate, so "Sign in with publik"
  *    is the first screen of a new install (PUBLIK_GATE_MODE=required).
@@ -78,6 +85,9 @@ import kotlin.system.exitProcess
 class PublikGatePlugin : Plugin() {
 	companion object {
 		const val TAG = "publik"
+
+		/** The intent of ReportShortcut for MainActivity. */
+		const val ACTION_REPORT = "dev.kneecap.app.REPORT_A_BUG"
 
 		/** The launch settings the gate reads (debuggable builds only). Nothing else is read. */
 		@JvmField
@@ -108,6 +118,31 @@ class PublikGatePlugin : Plugin() {
 
 	/** The sign-in view that is open over the app (openSignIn), if any. Main thread only. */
 	private var signInView: PublikSignInDialog? = null
+
+	override fun load() {
+		activity.onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
+			override fun handleOnBackPressed() {
+				bridge.webView.evaluateJavascript("PublikReport.closeReport()") { closed ->
+					if (closed == "true") return@evaluateJavascript
+					// The page was not open: the key does what it does in every app.
+					isEnabled = false
+					activity.onBackPressedDispatcher.onBackPressed()
+					isEnabled = true
+				}
+			}
+		})
+	}
+
+	override fun handleOnNewIntent(intent: Intent?) {
+		super.handleOnNewIntent(intent)
+		if (intent?.action == ACTION_REPORT) openReport()
+	}
+
+	/** Opens the page "Report a Bug" of the web app. The sign-in view covers the web app, so it closes first. */
+	private fun openReport() {
+		signInView?.end(PublikSignInDialog.CLOSED)
+		notifyListeners("report", JSObject(), true)
+	}
 
 	override fun handleOnResume() {
 		super.handleOnResume()
@@ -141,6 +176,7 @@ class PublikGatePlugin : Plugin() {
 		result.put("appVersion", version ?: "")
 		result.put("deviceName", Build.MODEL ?: "Android")
 		result.put("arch", arch)
+		result.put("system", "Android ${Build.VERSION.RELEASE}, ${Build.MODEL}")
 		result.put("settings", settings)
 		call.resolve(result)
 	}
@@ -205,10 +241,10 @@ class PublikGatePlugin : Plugin() {
 		startActivityForResult(call, intent, "firstRunClosed")
 	}
 
-	/** Get Started (seen) or Back (shows again next time): the app goes on either way. */
+	/** Get Started (seen) or Back (shows again next time): the app goes on. The bug button: the web app opens the page, then it asks for the screen again. */
 	@ActivityCallback
 	private fun firstRunClosed(call: PluginCall?, result: ActivityResult) {
-		call?.resolve()
+		call?.resolve(JSObject().put("report", result.resultCode == FirstRunActivity.RESULT_REPORT))
 	}
 
 	/** Sign in with publik inside the app (PublikSignInDialog). Only publik's /embed/claim/<code> page. */
@@ -219,7 +255,7 @@ class PublikGatePlugin : Plugin() {
 		val act = activity ?: return call.reject("publik: the app is not ready.")
 		act.runOnUiThread {
 			signInView?.end(PublikSignInDialog.CLOSED) // one sign-in view at a time
-			val view = PublikSignInDialog(act, url) { ended, result ->
+			val view = PublikSignInDialog(act, url, ::openReport) { ended, result ->
 				if (signInView === ended) signInView = null
 				val out = JSObject()
 				out.put("result", result)
@@ -284,6 +320,7 @@ class PublikGatePlugin : Plugin() {
 class PublikSignInDialog(
 	private val activity: Activity,
 	private val startUrl: String,
+	private val onReport: () -> Unit,
 	private val onEnd: (PublikSignInDialog, String) -> Unit,
 ) {
 	companion object {
@@ -396,10 +433,19 @@ class PublikSignInDialog(
 			contentDescription = "Close"
 			setOnClickListener { end(CLOSED) }
 		}
+		val report = ImageButton(activity).apply {
+			setImageResource(R.drawable.ic_publik_bug)
+			imageTintList = ColorStateList.valueOf(Color.BLACK)
+			setBackgroundResource(R.drawable.publik_bug_circle)
+			backgroundTintList = ColorStateList.valueOf(Color.rgb(237, 237, 237))
+			contentDescription = activity.getString(R.string.publik_report_a_bug)
+			setOnClickListener { onReport() }
+		}
 		val bar = LinearLayout(activity).apply {
 			orientation = LinearLayout.HORIZONTAL
 			gravity = Gravity.END or Gravity.CENTER_VERTICAL
 			setPadding(dp(8), 0, dp(8), 0)
+			addView(report, LinearLayout.LayoutParams(dp(48), dp(48)))
 			addView(close, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 		}
 		message.apply {

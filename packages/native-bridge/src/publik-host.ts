@@ -36,6 +36,10 @@
  *   It is here, not in NativeBridge, because the gate decides when it shows:
  *   after "Sign in with publik" (with PUBLIK_GATE_MODE=required the gate is
  *   the first screen of a new install).
+ * - onReport(): "Report a Bug" in the menu of the app's icon, or the bug
+ *   button of the sign-in view. The page is in the web view
+ *   (apps/mobile/src/publik/report.ts). A call that comes before the
+ *   listener waits for it: the menu can start the app.
  *
  * Native halves: apps/mobile/ios/App/App/PublikGatePlugin.swift and
  * apps/mobile/android/app/src/main/java/dev/kneecap/app/PublikGatePlugin.kt.
@@ -69,6 +73,8 @@ export interface PublikLaunch {
 	appVersion: string | null;
 	deviceName: string;
 	arch: "arm64" | "x64" | null;
+	/** The system and the model for a bug report, for example "iOS 26.5, iPhone17,3". Not in a browser. */
+	system?: string;
 	settings: Partial<Record<PublikLaunchSetting, string>>;
 }
 
@@ -105,8 +111,13 @@ export interface PublikHost {
 	onForeground(listener: () => void): () => void;
 	/** The app went to the background. Returns the function that stops the listener. */
 	onBackground(listener: () => void): () => void;
-	/** Shows the native first-run screen if this install has not seen it; resolves when it closes. */
-	showFirstRun(): Promise<void>;
+	/**
+	 * Shows the native first-run screen if this install has not seen it; resolves when it closes. true: the person
+	 * tapped its bug button; the screen is not done and shows again with the next call.
+	 */
+	showFirstRun(): Promise<boolean>;
+	/** The person asks for the page "Report a Bug" outside the web view. */
+	onReport(listener: () => void): void;
 }
 
 interface PublikGatePluginSpec {
@@ -114,6 +125,7 @@ interface PublikGatePluginSpec {
 		appVersion?: string;
 		deviceName?: string;
 		arch?: string;
+		system?: string;
 		settings?: Record<string, string>;
 	}>;
 	readFile(args: { name: string }): Promise<{ text?: string }>;
@@ -122,8 +134,8 @@ interface PublikGatePluginSpec {
 	openSignIn(args: { url: string }): Promise<{ result?: string }>;
 	openBrowser(args: { url: string }): Promise<void>;
 	finishSelfTest(args: { line: string }): Promise<void>;
-	showFirstRun(): Promise<void>;
-	addListener(eventName: "foreground", listenerFunc: () => void): Promise<PluginListenerHandle>;
+	showFirstRun(): Promise<{ report?: boolean } | undefined>;
+	addListener(eventName: "foreground" | "report", listenerFunc: () => void): Promise<PluginListenerHandle>;
 }
 
 const PublikGatePlugin = registerPlugin<PublikGatePluginSpec>("PublikGate");
@@ -187,6 +199,7 @@ function createNativeHost(platform: "ios" | "android"): PublikHost {
 				appVersion: info.appVersion ?? null,
 				deviceName: info.deviceName ?? (platform === "ios" ? "iPhone" : "Android"),
 				arch: pickArch(info.arch),
+				system: info.system,
 				settings: pickSettings(info.settings),
 			};
 		},
@@ -242,7 +255,10 @@ function createNativeHost(platform: "ios" | "android"): PublikHost {
 			return onDocumentBackground(listener);
 		},
 		async showFirstRun() {
-			await PublikGatePlugin.showFirstRun();
+			return (await PublikGatePlugin.showFirstRun())?.report === true;
+		},
+		onReport(listener) {
+			void PublikGatePlugin.addListener("report", listener);
 		},
 	};
 }
@@ -336,7 +352,10 @@ function createWebHost(): PublikHost {
 		onBackground(listener) {
 			return onDocumentBackground(listener);
 		},
-		async showFirstRun() {}, // the browser preview has no native first-run screen
+		async showFirstRun() {
+			return false; // the browser preview has no native first-run screen
+		},
+		onReport() {},
 	};
 }
 

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { PanelSheet } from "../panel-sheet";
 import { SheetHeader } from "../sheet-header";
+import { shownError } from "../../lib/shown-error";
 import { SegmentedControl } from "../segmented-control";
 import { ProgressOverlay } from "../progress-overlay";
 import type { EditorCore } from "@kneecap/editor-core";
@@ -160,9 +161,10 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 	// run cannot overwrite the result of a newer one.
 	const exportRunRef = useRef(0);
 	// The sheet shows plain words only: no file path and no error text. The
-	// details go to the console.
+	// details go to the console, and without names and paths into a bug report.
 	const failExport = (detail: unknown) => {
 		console.error("export failed:", detail instanceof Error ? detail.message : detail);
+		shownError(detail);
 		setRunState("error");
 	};
 	// Holds the in-flight generator ONLY so Cancel can `.return()` it — never

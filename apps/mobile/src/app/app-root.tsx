@@ -31,10 +31,11 @@ import {
 import { getNativeBridge } from "@kneecap/native-bridge";
 import { loadFontAtlas, loadFonts } from "@kneecap/editor-core/fonts/local-fonts";
 import { useEditor } from "@kneecap/editor-core/react";
-import { EditorShell, ensurePreviewGpu } from "@kneecap/mobile-ui";
+import { EditorShell, ensurePreviewGpu, onShownError } from "@kneecap/mobile-ui";
 import { closeEditorProject, projectHasElements, waitForCloseWork } from "./close-project";
 import { CrashBoundary } from "./crash-screen";
 import { SettingsScreen } from "./settings-screen";
+import { BugButton } from "../publik/bug-button";
 
 const NOOP_BOOTSTRAP = async () => {};
 
@@ -57,6 +58,7 @@ class EditorErrorGuard extends Component<
 
 	componentDidCatch(error: unknown, info: { componentStack?: string | null }) {
 		console.error("kneecap editor failed:", error, info.componentStack);
+		PublikReport.note(error instanceof Error ? error.message : String(error));
 		this.props.onError(error);
 	}
 
@@ -110,6 +112,7 @@ function App() {
 			>
 				<EditorShell
 					bootstrap={NOOP_BOOTSTRAP}
+					topBarExtra={<BugButton page="Editor" />}
 					onBack={() => {
 						if (closingRef.current) return;
 						// Take the editor off the screen now (flushSync), before the close
@@ -197,7 +200,9 @@ function HomeScreen({
 			await task();
 			if (open) onOpenEditor();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Something went wrong");
+			const text = err instanceof Error ? err.message : "Something went wrong";
+			PublikReport.note(text);
+			setError(text);
 		} finally {
 			setBusy(false);
 		}
@@ -211,12 +216,14 @@ function HomeScreen({
 				    on the first-run screen and in Settings > About. */}
 				<h1>kneecap</h1>
 				<div className="kc-home__header-actions">
+					<BugButton page="Projects" />
 					<button type="button" className="kc-home__settings" disabled={busy} onClick={onOpenSettings}>
 						Settings
 					</button>
 					<button
 						type="button"
 						className="kc-home__new"
+						aria-label="New project"
 						disabled={busy}
 						onClick={() =>
 							void run(
@@ -225,7 +232,8 @@ function HomeScreen({
 							)
 						}
 					>
-						+ New project
+						{/* A narrow phone shows "+ New": the bug button takes the room (app-root.css). */}
+						+ New<span className="kc-home__new-more"> project</span>
 					</button>
 				</div>
 			</header>
@@ -436,6 +444,7 @@ export function mountApp() {
 			},
 		});
 	});
+	onShownError(PublikReport.note);
 	keepPageAtTopWithKeyboard();
 	container.innerHTML = "";
 	createRoot(container).render(

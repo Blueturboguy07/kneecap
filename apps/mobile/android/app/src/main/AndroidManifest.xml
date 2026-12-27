@@ -24,6 +24,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Report a Bug" in the menu of the app's icon. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
 
         </activity>
 
@@ -39,6 +41,13 @@
                  tool: src/debug/AndroidManifest.xml adds it and exports this
                  activity, so only debug builds have it. -->
         </activity>
+
+        <activity
+            android:name=".ReportShortcut"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

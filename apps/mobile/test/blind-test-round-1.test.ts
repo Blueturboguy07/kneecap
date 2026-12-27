@@ -38,13 +38,13 @@ function lastRule(sheet: string, selector: string): string {
 describe("item 6 and 12: the crash screen", () => {
 	const screen = code("apps/mobile/src/app/crash-screen.tsx");
 
-	it("has the full app name, a plain message, Try again and Report (the support page)", () => {
+	it("has the full app name, a plain message, Try again and Report (the bug report page)", () => {
 		expect(screen).toContain('"publik kneecap stopped working"');
 		expect(screen).toContain('data-kneecap-crash="1"');
 		expect(screen).toContain('className="kc-crash"');
 		expect(screen).toMatch(/>\s*Try again\s*</);
 		expect(screen).toMatch(/>\s*Report\s*</);
-		expect(screen).toMatch(/openUrl\(\{ url: SUPPORT_URL \}\)/);
+		expect(screen).toContain("onClick={() => PublikReport.openReport()}");
 	});
 
 	it("never shows the error, a stack trace or a file path", () => {
@@ -63,7 +63,7 @@ describe("item 6 and 12: the crash screen", () => {
 		const fn = main.slice(main.indexOf("function showBootError"), main.indexOf('window.addEventListener("unhandledrejection"'));
 		expect(fn).toContain('"publik kneecap stopped working"');
 		expect(fn).toContain('dataset.kneecapCrash = "1"');
-		expect(fn).toContain("SUPPORT_URL");
+		expect(fn).toContain("PublikReport.openReport()");
 		expect(fn.match(/err\.stack/g)?.length).toBe(1);
 		// The only err.stack is inside the debug-build block (the block ends at "\n\t}").
 		const debugBlock = fn.indexOf("if (__KNEECAP_DEBUG_TOOLS__) {");

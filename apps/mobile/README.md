@@ -248,7 +248,9 @@ that cannot be saved, and the usage timer in the background.
   preview images) has no font named after another company's app
   (guidelines 4.1 and 5.2). Only Inter and Albert Sans ship as font files.
 - **Licenses**: Settings > Licenses (see above).
-- **No camera or microphone permission**: the app never asks for them.
+- **No microphone permission**, and no camera permission on Android: the app
+  never asks for them. iOS asks for the camera only when the person chooses
+  Take Photo in the picture menu of a bug report.
   Android's `NativeBridgePlugin.kt` has a camera-capture path that no screen
   calls; add `CAMERA` back to the manifest before a screen uses it.
 - **iPhone only** (`TARGETED_DEVICE_FAMILY = 1`), `arm64` in

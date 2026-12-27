@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Captions } from "lucide-react";
 import { PanelSheet } from "../panel-sheet";
 import { SheetHeader } from "../sheet-header";
+import { shownError } from "../../lib/shown-error";
 import { ChipRow } from "../chip-row";
 import type { EditorCore } from "@kneecap/editor-core";
 import type { ElementRef } from "@kneecap/editor-core/timeline";
@@ -92,7 +93,7 @@ export function CaptionsPanel({ editor, onClose, onInserted, selectedCaption }: 
 			})
 			.catch((error: unknown) => {
 				setState("error");
-				setErrorMessage(error instanceof Error ? error.message : String(error));
+				setErrorMessage(shownError(error));
 			});
 	};
 

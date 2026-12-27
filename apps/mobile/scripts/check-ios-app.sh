@@ -3,7 +3,8 @@
 # (CI: .github/workflows/mobile-ci.yml):
 #   - iPhone only (UIDeviceFamily [1]), arm64 in UIRequiredDeviceCapabilities;
 #   - ITSAppUsesNonExemptEncryption false (the app has no encryption of its own);
-#   - no camera or microphone usage strings (the app never asks for them);
+#   - no microphone usage string (the app never asks for it); a camera string for
+#     Take Photo in a bug report;
 #   - the Photos add-only and speech recognition usage strings are there
 #     (the app asks for both);
 #   - PrivacyInfo.xcprivacy is in the app and is a valid plist;
@@ -40,12 +41,12 @@ caps="$(json UIRequiredDeviceCapabilities)"
 [ "$caps" = '["arm64"]' ] || bad "UIRequiredDeviceCapabilities is $caps, not [\"arm64\"]"
 encryption="$(plutil -extract ITSAppUsesNonExemptEncryption raw -o - "$PLIST" 2>/dev/null || echo "(missing)")"
 [ "$encryption" = "false" ] || bad "ITSAppUsesNonExemptEncryption is $encryption, not false"
-for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+for key in NSMicrophoneUsageDescription; do
 	if plutil -extract "$key" raw -o - "$PLIST" >/dev/null 2>&1; then bad "$key is in Info.plist, but the app never asks for it"; fi
 done
 # The app asks for these two: Photos add-only (save an export) and speech
 # recognition (on-device captions). Each needs its text in Info.plist.
-for key in NSPhotoLibraryAddUsageDescription NSSpeechRecognitionUsageDescription; do
+for key in NSCameraUsageDescription NSPhotoLibraryAddUsageDescription NSSpeechRecognitionUsageDescription; do
 	text="$(plutil -extract "$key" raw -o - "$PLIST" 2>/dev/null || true)"
 	[ -n "$text" ] || bad "$key is not in Info.plist, but the app asks for it"
 done
@@ -80,5 +81,5 @@ else
 	has_local_networking || bad "a Debug app has no NSAllowsLocalNetworking (the Debug-only items build phase did not run)"
 fi
 
-if [ "$fail" -eq 0 ]; then echo "iOS app OK ($CONFIG): iPhone only, arm64, no encryption, no camera/mic strings, privacy manifest, no other app's name, no private URL scheme, the kneecap URL scheme"; fi
+if [ "$fail" -eq 0 ]; then echo "iOS app OK ($CONFIG): iPhone only, arm64, no encryption, no microphone string, privacy manifest, no other app's name, no private URL scheme, the kneecap URL scheme"; fi
 exit "$fail"

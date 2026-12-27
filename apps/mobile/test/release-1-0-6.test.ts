@@ -142,13 +142,14 @@ describe("1.0.6 item 2: captions on iOS 26", () => {
 		expect(actions).toMatch(/failures\.length === jobs\.length && failures\.length > 0\) \{\s*throw new Error\(CAPTION_MESSAGES\.unreadable\);/);
 	});
 
-	it("Info.plist: a true speech recognition text, and no microphone or camera text", () => {
+	it("Info.plist: a true speech recognition text, and no microphone text", () => {
 		const plist = raw("apps/mobile/ios/App/App/Info.plist").replace(/<!--[\s\S]*?-->/g, "");
 		const speech = /<key>NSSpeechRecognitionUsageDescription<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1] ?? "";
 		expect(speech).toContain("on this phone");
 		expect(speech).toContain("captions");
 		expect(plist).not.toContain("NSMicrophoneUsageDescription");
-		expect(plist).not.toContain("NSCameraUsageDescription");
+		// The camera text is for Take Photo in a bug report (1.0.13).
+		expect(plist).toContain("only when you choose Take Photo for a bug report");
 	});
 });
 

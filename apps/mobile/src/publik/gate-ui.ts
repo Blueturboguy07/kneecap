@@ -11,6 +11,7 @@
  */
 import "./gate.css";
 import { gateScreen, startPublik, type GateAction, type GateScreen, type GateUI } from "./publik";
+import { connectReport, reportUntilClosed, visit } from "./report";
 
 /** The sign-in view inside the app: resolves when it closes ("done" at /embed/done, "closed" by the person). */
 export type SignInView = (embedUrl: string) => Promise<"done" | "closed">;
@@ -25,6 +26,7 @@ export type SignInView = (embedUrl: string) => Promise<"done" | "closed">;
 export function domGateUI(container: HTMLElement, signIn: SignInView, first?: GateScreen): GateUI {
 	/** The tap on the `first` screen, kept for the gate's next screen. */
 	let early: GateAction | null = null;
+	let removeBugButton = () => {};
 	const ui: GateUI = {
 		show(screen: GateScreen, signal: AbortSignal): Promise<GateAction> {
 			return new Promise<GateAction>((resolve) => {
@@ -72,8 +74,15 @@ export function domGateUI(container: HTMLElement, signIn: SignInView, first?: Ga
 				actions.append(...buttons);
 
 				panel.append(title, body, note, actions);
-				root.append(panel);
-				if (!signal.aborted) container.replaceChildren(root);
+				const bug = document.createElement("div");
+				bug.className = "kc-publik-gate__bug";
+				root.append(bug, panel);
+				if (signal.aborted) return;
+				container.replaceChildren(root);
+				visit("Sign in");
+				if (screen.note) PublikReport.note(screen.note);
+				removeBugButton();
+				removeBugButton = PublikReport.mount({ target: bug });
 			});
 		},
 		signIn,
@@ -91,6 +100,7 @@ export async function runPublik(): Promise<void> {
 	const container = document.getElementById("app") ?? document.body;
 	const { getPublikHost } = await import("@kneecap/native-bridge/publik-host");
 	const host = getPublikHost();
+	connectReport(host);
 	const ui = domGateUI(container, (url) => host.signIn({ url }));
 	await startPublik(ui, host);
 	const loading = document.createElement("p");
@@ -130,10 +140,18 @@ export async function showGateAfterSignOut(): Promise<void> {
 	app?.removeAttribute("inert");
 }
 
-/** kneecap's native first-run screen, once per install. main.ts calls it after runPublik(), so the gate comes first. */
+/**
+ * kneecap's native first-run screen, once per install. main.ts calls it after runPublik(), so the gate comes first.
+ * Its bug button closes it for the page "Report a Bug", which is in this web view; then the screen shows again.
+ */
 export async function showFirstRun(): Promise<void> {
 	const { getPublikHost } = await import("@kneecap/native-bridge/publik-host");
-	await getPublikHost()
-		.showFirstRun()
-		.catch((err: unknown) => console.error("kneecap: the first-run screen did not open:", err));
+	try {
+		while (await getPublikHost().showFirstRun()) {
+			visit("First start");
+			await reportUntilClosed();
+		}
+	} catch (err) {
+		console.error("kneecap: the first-run screen did not open:", err);
+	}
 }

@@ -72,6 +72,7 @@ export function LicensesScreen({ onBack }: { onBack: () => void }) {
 					‹
 				</button>
 				<h1>Licenses</h1>
+				<BugButton page="Licenses" />
 			</header>
 			<div className="kc-settings__body">
 				<p className="kc-settings__hint">

@@ -18,6 +18,8 @@
  * full reload rather than trying to unmount one world and boot the other —
  * this is a hidden debug switch, not user-facing navigation.
  */
+import { visit } from "./publik/report";
+
 declare const __KNEECAP_DEBUG_TOOLS__: boolean;
 /** "publik-gate-mode:required" or "publik-gate-mode:optional" (vite.config.ts). CI reads it in the built bundle
  *  (scripts/check-web-bundle.sh) to prove which gate mode a build has. */
@@ -93,7 +95,7 @@ let appMounted = false;
  *  "Loading…" placeholder (exactly what a silent dynamic-import rejection
  *  did on the first real-device run). The screen has the words of the crash
  *  screen (app/crash-screen.tsx): a plain message, "Try again" (loads the app
- *  again) and "Report" (opens the support page in the in-app sheet). It never
+ *  again), "Report" and the bug button (both open the page "Report a Bug"). It never
  *  shows the error, a stack trace or a file path in a store build: the error
  *  goes to the console, and only a debug build (KNEECAP_DEBUG_TOOLS=1) adds
  *  the details. Plain DOM with inline styles: React and the app styles may be
@@ -114,6 +116,10 @@ function showBootError(err: unknown) {
 	message.style.cssText = "margin:0;font-size:15px;line-height:1.4;";
 	message.textContent =
 		"The app could not start. Your projects are safe on this phone. Tap Try again. If it happens again, tap Report and tell us what you did.";
+	const header = document.createElement("div");
+	header.style.cssText = "align-self:stretch;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;";
+	const bug = document.createElement("div");
+	header.append(title, bug);
 	const actions = document.createElement("div");
 	actions.style.cssText = "display:flex;flex-wrap:wrap;gap:12px;";
 	const button = (label: string, primary: boolean, onClick: () => void) => {
@@ -128,17 +134,9 @@ function showBootError(err: unknown) {
 	};
 	actions.append(
 		button("Try again", true, () => window.location.reload()),
-		button("Report", false, () => {
-			void (async () => {
-				const [{ getPublikHost }, { SUPPORT_URL }] = await Promise.all([
-					import("@kneecap/native-bridge/publik-host"),
-					import("./publik/publik"),
-				]);
-				await getPublikHost().openUrl({ url: SUPPORT_URL });
-			})().catch(() => {});
-		}),
+		button("Report", false, () => PublikReport.openReport()),
 	);
-	screen.append(title, message, actions);
+	screen.append(header, message, actions);
 	if (__KNEECAP_DEBUG_TOOLS__) {
 		// Debug builds only: the details, for a screenshot without a Web Inspector attach.
 		const pre = document.createElement("pre");
@@ -147,6 +145,9 @@ function showBootError(err: unknown) {
 		screen.append(pre);
 	}
 	container.replaceChildren(screen);
+	visit("Error page");
+	PublikReport.note(err instanceof Error ? err.message : String(err));
+	PublikReport.mount({ target: bug });
 }
 
 window.addEventListener("unhandledrejection", (event) => {

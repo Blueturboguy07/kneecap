@@ -10,7 +10,7 @@
  *  - the seam (publik-host.ts): the sign-in goes to openSignIn, never to the
  *    in-app browser (openBrowser stays for Settings pages only);
  *  - the words of the sign-in screen.
- * The version of the release is pinned in signin-sheet.test.ts (1.0.12).
+ * The version of the release is pinned in signin-sheet.test.ts (1.0.13).
  *
  * Run: bun test apps/mobile/test
  */
@@ -133,7 +133,7 @@ describe("1.0.10: Android shows the sign-in in a WebView of the app", () => {
 	it("the plugin has openSignIn, which shows the app's own view for publik's /embed/claim page only", () => {
 		const open = between(kt, "fun openSignIn(call: PluginCall) {", "@PluginMethod");
 		expect(open).toContain('if (url == null || !PublikSignInDialog.isEmbedClaim(url)) return call.reject(');
-		expect(open).toContain("PublikSignInDialog(act, url)");
+		expect(open).toContain("PublikSignInDialog(act, url, ::openReport)");
 		expect(open).toContain('out.put("result", result)');
 		expect(open).not.toMatch(/Intent|startActivity|customtabs/);
 		expect(kt).not.toMatch(/closeBrowser|browserTick|browserOpen|startBrowserTicks/);
@@ -181,4 +181,4 @@ describe("1.0.10: the seam sends the sign-in to the app's view, never to a brows
 	});
 });
 
-// The version of each release is pinned in its own test: 1.0.12 in signin-sheet.test.ts.
+// The version of each release is pinned in its own test: 1.0.13 in signin-sheet.test.ts.

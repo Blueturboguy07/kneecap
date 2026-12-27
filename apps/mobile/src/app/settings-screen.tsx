@@ -31,6 +31,7 @@
 import { getPublikHost } from "@kneecap/native-bridge/publik-host";
 import { useEffect, useRef, useState } from "react";
 import { LicensesScreen } from "./licenses-screen";
+import { BugButton } from "../publik/bug-button";
 import { showGateAfterSignOut } from "../publik/gate-ui";
 import {
 	APP_VERSION,
@@ -48,7 +49,12 @@ import {
 	usageCounting,
 } from "../publik/publik";
 
-const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** The text of an error that this page shows. It goes into a bug report too. */
+const messageOf = (err: unknown) => {
+	const text = err instanceof Error ? err.message : String(err);
+	PublikReport.note(text);
+	return text;
+};
 
 /** Resolves when the app is in front again (the in-app browser closed). */
 function backInFront(): Promise<void> {
@@ -174,6 +180,7 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
 					‹
 				</button>
 				<h1>Settings</h1>
+				<BugButton page="Settings" />
 			</header>
 			<div className="kc-settings__body">
 				<section className="kc-settings__section" aria-labelledby="kc-settings-publik">

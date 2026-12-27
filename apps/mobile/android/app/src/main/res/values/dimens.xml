@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- activity_first_run.xml has 32 dp above its content, and the circle starts 6 dp inside the button. -->
+    <dimen name="publik_bug_top">-26dp</dimen>
+</resources>
