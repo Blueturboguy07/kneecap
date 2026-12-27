@@ -399,7 +399,11 @@ body {
 @media (max-width: 350px) {
 	.kc-home__new,
 	.kc-home__settings {
-		padding-inline: 10px;
+		padding-inline: 8px;
+	}
+
+	.kc-home__header h1 {
+		font-size: 18px;
 	}
 
 	.kc-home__header-actions {

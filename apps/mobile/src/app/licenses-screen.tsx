@@ -10,6 +10,7 @@ import { getNativeBridge } from "@kneecap/native-bridge";
 import { getPublikHost } from "@kneecap/native-bridge/publik-host";
 import { useEffect, useState } from "react";
 import { licensesFor, type LicensePlatform } from "./licenses-platform";
+import { BugButton } from "../publik/bug-button";
 
 const LICENSES_PATH = "/licenses/third-party-licenses.json";
 
