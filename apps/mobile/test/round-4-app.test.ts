@@ -9,6 +9,7 @@
  *
  * Run: bun test apps/mobile/test
  */
+import "../src/publik/publik-report.js";
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -166,6 +167,9 @@ async function offlinePass() {
 
 // ---------- a small fake DOM for gate-ui.ts ----------
 
+/** The places that got a bug button. The real button needs a real page (test in a browser). */
+const bugButtons: FakeElement[] = [];
+
 class FakeElement {
 	children: FakeElement[] = [];
 	dataset: Record<string, string> = {};
@@ -207,6 +211,10 @@ function withFakeDocument<T>(run: () => Promise<T>): Promise<T> {
 	const g = globalThis as Record<string, unknown>;
 	const before = g.document;
 	g.document = { createElement: (tag: string) => new FakeElement(tag) };
+	PublikReport.mount = (options) => {
+		if (options?.target) bugButtons.push(options.target as unknown as FakeElement);
+		return () => {};
+	};
 	return run().finally(() => {
 		g.document = before;
 	});
@@ -255,6 +263,9 @@ describe("item 5: after Sign out the gate shows at once (no blank Loading… scr
 			const screen = layer.find((el) => el.dataset.screen === "sign_in");
 			expect(screen).not.toBeNull();
 			expect(layer.find((el) => el.tagName === "h1")?.textContent).toBe("Sign in with publik");
+			// 1.0.13: a person who cannot sign in can report that.
+			expect(bugButtons.at(-1)?.className).toBe("kc-publik-gate__bug");
+			expect(layer.find((el) => el === bugButtons.at(-1))).not.toBeNull();
 			const button = layer.find((el) => el.tagName === "button");
 			expect(button?.textContent).toBe("Sign in with publik");
 			expect(p.requests).toEqual([]);

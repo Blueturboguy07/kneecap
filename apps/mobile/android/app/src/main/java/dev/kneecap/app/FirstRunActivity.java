@@ -4,9 +4,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 /**
  * kneecap M3 — native first-run screen (plan M3 item 6: "Native chrome that
@@ -30,6 +34,8 @@ public class FirstRunActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "kneecap.prefs";
     private static final String KEY_COMPLETED = "hasCompletedFirstRun";
     static final String EXTRA_SHOW_PRIMER = "dev.kneecap.app.SHOW_FIRST_RUN";
+    /** The person tapped the bug button. The page "Report a Bug" is in the web app under this screen. */
+    static final int RESULT_REPORT = RESULT_FIRST_USER;
 
     static boolean hasCompletedFirstRun(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -77,5 +83,18 @@ public class FirstRunActivity extends AppCompatActivity {
         setContentView(R.layout.activity_first_run);
         Button getStarted = findViewById(R.id.getStartedButton);
         getStarted.setOnClickListener(v -> markCompletedAndClose());
+        View report = findViewById(R.id.reportButton);
+        report.setOnClickListener(v -> {
+            setResult(RESULT_REPORT);
+            finish();
+        });
+        // Android 15 and newer draw this screen under the status bar: the button goes below it.
+        ViewCompat.setOnApplyWindowInsetsListener(report, (v, insets) -> {
+            ViewGroup.MarginLayoutParams place = (ViewGroup.MarginLayoutParams) v.getLayoutParams();
+            place.topMargin = getResources().getDimensionPixelOffset(R.dimen.publik_bug_top)
+                    + insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()).top;
+            v.setLayoutParams(place);
+            return insets;
+        });
     }
 }

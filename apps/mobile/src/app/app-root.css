@@ -43,6 +43,14 @@ body {
 	align-items: flex-start;
 }
 
+.kc-crash__header {
+	align-self: stretch;
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+
 .kc-crash__title {
 	font-size: 17px;
 	font-weight: 700;
@@ -104,7 +112,18 @@ body {
 .kc-home__header {
 	display: flex;
 	align-items: center;
+	gap: 8px;
 	justify-content: space-between;
+}
+
+/* The place of the bug button (src/publik/bug-button.tsx) in the header of a page. */
+.kc-bug {
+	flex: none;
+	display: flex;
+}
+
+.kc-settings__header .kc-bug {
+	margin-left: auto;
 }
 
 .kc-home__header h1 {
@@ -364,6 +383,33 @@ body {
 
 .kc-home__settings:disabled {
 	opacity: 0.5;
+}
+
+/* The title, the bug button and the two buttons stay on one line, down to a 320 px wide phone. */
+.kc-home__new,
+.kc-home__settings {
+	white-space: nowrap;
+}
+
+@media (max-width: 430px) {
+	.kc-home__new-more {
+		display: none;
+	}
+}
+
+@media (max-width: 350px) {
+	.kc-home__new,
+	.kc-home__settings {
+		padding-inline: 8px;
+	}
+
+	.kc-home__header h1 {
+		font-size: 18px;
+	}
+
+	.kc-home__header-actions {
+		gap: 6px;
+	}
 }
 
 /* Settings screen (settings-screen.tsx): the home screen's frame and tokens,

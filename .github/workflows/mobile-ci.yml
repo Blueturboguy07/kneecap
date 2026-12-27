@@ -26,7 +26,7 @@ name: Mobile CI
 #   - An unsigned iOS Release device build runs too. Its "Debug-only items"
 #     build phase fails when a developer tool is in the app, and
 #     scripts/check-ios-app.sh checks the plist items (iPhone only, arm64,
-#     no encryption, no camera/mic strings, privacy manifest).
+#     no encryption, no microphone string, privacy manifest).
 #   - An unsigned Android release APK is built and checked with
 #     scripts/check-android-apk.sh (no developer tools, no camera/mic
 #     permissions).

@@ -26,12 +26,27 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>publik kneecap opens the camera only when you choose Take Photo for a bug report.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>publik kneecap saves exported videos back to your library when you tap Export.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>publik kneecap makes captions from the speech in your clips. Speech recognition runs on this phone.</string>
-	<!-- No camera or microphone strings: no code uses them (App Store
-	     guideline 5.1.1(iii)). The M1 spike's kneecap-spike:// scheme is a
+	<!-- "Report a Bug" in the menu of the app's icon (SceneDelegate.swift). -->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>report-a-bug</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Report a Bug</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>ladybug</string>
+		</dict>
+	</array>
+	<!-- The camera string is for "Take Photo" in the picture menu of a bug
+	     report: without it, iOS ends the app there. No microphone string: no
+	     code uses it (App Store guideline 5.1.1(iii)). The M1 spike's kneecap-spike:// scheme is a
 	     developer tool, added to Debug builds only by the "Debug-only items"
 	     build phase (project.pbxproj). -->
 	<!-- The app's own URL scheme (1.0.11): publik's page ends the Google and

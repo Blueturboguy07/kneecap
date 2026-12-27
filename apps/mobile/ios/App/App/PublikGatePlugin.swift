@@ -23,6 +23,8 @@ import WebKit
 ///     source) in an SFSafariViewController. The sign-in never uses it;
 ///   - `finishSelfTest`: prints the self-test line to stdout, then ends the app;
 ///   - the `foreground` event: the app became active, or the Settings browser closed;
+///   - the `report` event: "Report a Bug" in the menu of the app's icon (SceneDelegate.swift), or the bug
+///     button of the sign-in view. The page is in the web app. The event waits for the web app to listen;
 ///   - `showFirstRun`: kneecap's first-run screen (FirstRunView.swift), once per install. The
 ///     web app calls it AFTER the gate, so "Sign in with publik" is the first screen of a new
 ///     install (PUBLIK_GATE_MODE=required).
@@ -70,6 +72,7 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
     private var activeObserver: NSObjectProtocol?
     private weak var browser: SFSafariViewController?
     private weak var signInView: PublikSignInViewController?
+    private weak var firstRun: UIHostingController<FirstRunView>?
 
     override public func load() {
         activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -88,7 +91,28 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
         }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         DispatchQueue.main.async {
-            call.resolve(["appVersion": version, "deviceName": UIDevice.current.name, "arch": Self.arch, "settings": settings])
+            call.resolve(["appVersion": version, "deviceName": UIDevice.current.name, "arch": Self.arch, "system": Self.system, "settings": settings])
+        }
+    }
+
+    /// For a bug report, for example "iOS 26.5, iPhone17,3". The web view does not know it.
+    private static var system: String {
+        var info = utsname()
+        uname(&info)
+        let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return "iOS \(UIDevice.current.systemVersion), \(model)"
+    }
+
+    // MARK: bug report
+
+    /// Opens the page "Report a Bug" of the web app. A native screen over the web app closes first.
+    func openReport() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let firstRun = self.firstRun, firstRun.presentingViewController != nil { return firstRun.rootView.onReport() }
+            self.signInView?.finish(.closed)
+            self.browser?.dismiss(animated: true)
+            self.notifyListeners("report", data: [:], retainUntilConsumed: true)
         }
     }
 
@@ -156,6 +180,7 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
             let view = PublikSignInViewController(url: PublikEmbed.withSignInSheet(url)) { result in
                 call.resolve(["result": result.rawValue])
             }
+            view.onReport = { [weak self] in self?.openReport() }
             self.signInView = view
             var top = root
             while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
@@ -195,13 +220,16 @@ public class PublikGatePlugin: CAPPlugin, CAPBridgedPlugin, SFSafariViewControll
             // Seen before, or nothing to present on: the app goes on (it waits for this call).
             guard let self, self.bridge?.viewController != nil,
                   !UserDefaults.standard.bool(forKey: FirstRunView.completedDefaultsKey) else { return call.resolve() }
-            let controller = UIHostingController(rootView: FirstRunView(onFinish: {}))
-            // FirstRunView saves "seen" itself when the person taps Get Started.
-            controller.rootView = FirstRunView(onFinish: { [weak controller] in
+            let controller = UIHostingController(rootView: FirstRunView(onFinish: {}, onReport: {}))
+            // `report`: the person tapped the bug button. The web app opens the page, then it calls this again.
+            let end = { [weak controller] (report: Bool) -> Void in
                 guard let controller else { return call.resolve() }
-                controller.dismiss(animated: true) { call.resolve() }
-            })
+                controller.dismiss(animated: true) { call.resolve(["report": report]) }
+            }
+            // FirstRunView saves "seen" itself when the person taps Get Started.
+            controller.rootView = FirstRunView(onFinish: { end(false) }, onReport: { end(true) })
             controller.modalPresentationStyle = .fullScreen
+            self.firstRun = controller
             self.present(controller, attempt: 0)
         }
     }
@@ -310,6 +338,8 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
 
     private let startURL: URL
     private var onEnd: ((Result) -> Void)?
+    /// The bug button next to Close.
+    var onReport: (() -> Void)?
     private var webView: WKWebView?
     private var urlObservation: NSKeyValueObservation?
     /// The page asked for /embed/done: the sign-in is over, also when that page then fails to load.
@@ -362,6 +392,20 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
         close.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         close.translatesAutoresizingMaskIntoConstraints = false
 
+        // A circle of 32 pt in a touch area of 44 pt.
+        var look = UIButton.Configuration.filled()
+        look.image = UIImage(systemName: "ladybug")
+        look.preferredSymbolConfigurationForImage = .init(pointSize: 15)
+        look.baseForegroundColor = .black
+        look.contentInsets = .zero
+        look.background.backgroundColor = UIColor(white: 0.93, alpha: 1)
+        look.background.backgroundInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
+        look.background.cornerRadius = 16
+        look.cornerStyle = .fixed
+        let report = UIButton(configuration: look, primaryAction: UIAction { [weak self] _ in self?.onReport?() })
+        report.accessibilityLabel = "Report a Bug"
+        report.translatesAutoresizingMaskIntoConstraints = false
+
         spinner.hidesWhenStopped = true
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
@@ -375,6 +419,7 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
         message.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(web)
+        view.addSubview(report)
         view.addSubview(close)
         view.addSubview(spinner)
         view.addSubview(message)
@@ -384,6 +429,10 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
             close.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -8),
             close.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             close.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
+            report.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            report.trailingAnchor.constraint(equalTo: close.leadingAnchor),
+            report.widthAnchor.constraint(equalToConstant: 44),
+            report.heightAnchor.constraint(equalToConstant: 44),
             web.topAnchor.constraint(equalTo: close.bottomAnchor),
             web.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             web.trailingAnchor.constraint(equalTo: view.trailingAnchor),

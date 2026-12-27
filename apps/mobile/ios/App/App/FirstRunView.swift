@@ -16,13 +16,15 @@ import SwiftUI
 /// not a permission gate. Info.plist carries only the usage strings for APIs
 /// the app really calls: `NSPhotoLibraryAddUsageDescription` (export to
 /// Photos) and `NSSpeechRecognitionUsageDescription` (on-device captions).
-/// No code uses the camera or the microphone, so their strings are gone
-/// (App Store guideline 5.1.1(iii)).
+/// `NSCameraUsageDescription` is only for Take Photo in a bug report. No code
+/// uses the microphone, so its string is gone (App Store guideline 5.1.1(iii)).
 ///
 /// Shown by `PublikGatePlugin.showFirstRun`, which the web app calls after
 /// "Sign in with publik": the gate is the first screen of a new install.
 struct FirstRunView: View {
     let onFinish: () -> Void
+    /// The bug button: the page "Report a Bug" is in the web app under this screen.
+    let onReport: () -> Void
 
     var body: some View {
         ZStack {
@@ -73,6 +75,19 @@ struct FirstRunView: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
             }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button(action: onReport) {
+                Image(systemName: "ladybug")
+                    .font(.system(size: 17))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Color(red: 0x26 / 255, green: 0x26 / 255, blue: 0x26 / 255)))
+                    .contentShape(Circle().inset(by: -4))
+            }
+            .accessibilityLabel("Report a Bug")
+            .padding(.top, 12)
+            .padding(.trailing, 16)
         }
     }
 

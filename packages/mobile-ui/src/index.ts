@@ -31,6 +31,7 @@ export {
 
 export { CC_ICON_STROKE, ccColor, CONTRAST_PAIRS, type CcColorToken } from "./tokens";
 export { cn } from "./lib/cn";
+export { onShownError } from "./lib/shown-error";
 
 // ============================== Timeline (M7) ==============================
 export { TimelineView, type TimelineViewHandle } from "./components/timeline/timeline-view";

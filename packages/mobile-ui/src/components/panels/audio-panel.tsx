@@ -2,6 +2,7 @@ import { FolderOpen, Music } from "lucide-react";
 import { CC_ICON_STROKE } from "../../tokens";
 import { PanelSheet } from "../panel-sheet";
 import { SheetHeader } from "../sheet-header";
+import { shownError } from "../../lib/shown-error";
 import type { EditorCore } from "@kneecap/editor-core";
 import { getLocalSounds } from "@kneecap/editor-core/sounds/local-sounds";
 import { importAndPlaceAudio, insertLocalSound } from "../../editor/actions";
@@ -45,7 +46,7 @@ export function AudioPanel({ editor, onClose, onInserted }: AudioPanelProps) {
 							if (count > 0) onClose();
 						})
 						.catch((error: unknown) =>
-							setImportError(error instanceof Error ? error.message : String(error)),
+							setImportError(shownError(error)),
 						)
 						.finally(() => setImporting(false));
 				}}
@@ -75,7 +76,7 @@ export function AudioPanel({ editor, onClose, onInserted }: AudioPanelProps) {
 									if (ref) onInserted(ref);
 								})
 								.catch((error: unknown) =>
-									setImportError(error instanceof Error ? error.message : String(error)),
+									setImportError(shownError(error)),
 								)
 								.finally(() => setImporting(false));
 						}}

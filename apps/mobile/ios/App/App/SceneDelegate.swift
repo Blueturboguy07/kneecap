@@ -64,6 +64,19 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.makeKeyAndVisible()
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+        if connectionOptions.shortcutItem != nil { openReport() }
+    }
+
+    /// "Report a Bug" in the menu of the app's icon: the only item there (Info.plist, UIApplicationShortcutItems).
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        openReport()
+        completionHandler(true)
+    }
+
+    private func openReport() {
+        guard let controller = window?.rootViewController as? CAPBridgeViewController else { return }
+        controller.loadViewIfNeeded()
+        (controller.bridge?.plugin(withName: "PublikGate") as? PublikGatePlugin)?.openReport()
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

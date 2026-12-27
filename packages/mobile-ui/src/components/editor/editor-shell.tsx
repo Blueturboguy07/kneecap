@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { TICKS_PER_SECOND, type EditorCore, type NativeImportProgress } from "@kneecap/editor-core";
 import { cn } from "../../lib/cn";
+import { shownError } from "../../lib/shown-error";
 import { isVisualElement, type ElementRef, type TimelineElement, type VisualElement } from "@kneecap/editor-core/timeline";
 import { mediaTime, mediaTimeToSeconds, type MediaTime } from "@kneecap/editor-core/wasm";
 import { getExportSize } from "@kneecap/editor-core/edl";
@@ -89,6 +90,8 @@ interface EditorShellProps {
 	 *  no-op here instead — bootstrapping the demo project on top of an
 	 *  already-active real one would be wrong, not just redundant. */
 	bootstrap?: () => Promise<unknown>;
+	/** TopBar's `extra`. */
+	topBarExtra?: ReactNode;
 }
 
 /** Selected-clip actions, mobile-editor style: the frequent verbs live DIRECTLY
@@ -223,7 +226,7 @@ const BACKGROUND_PRESETS = ["#000000", "#FFFFFF", "#101010", "#1E3A5F", "#4A1942
  * only the dev harness — see `bootstrap`/`onBack` above for the two knobs
  * that made that possible without forking the component.
  */
-export function EditorShell({ className, onBack, bootstrap }: EditorShellProps) {
+export function EditorShell({ className, onBack, bootstrap, topBarExtra }: EditorShellProps) {
 	const editor = useLiveEditor();
 	const [ready, setReady] = useState(false);
 	const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
@@ -270,7 +273,7 @@ export function EditorShell({ className, onBack, bootstrap }: EditorShellProps) 
 	}, [sceneTransitions]);
 
 	const reportChromeError = (error: unknown) => {
-		setChromeError(error instanceof Error ? error.message : String(error));
+		setChromeError(shownError(error));
 	};
 
 	/** Neutral (non-error) chrome strip — "nothing to cut" is a RESULT, not a
@@ -409,6 +412,7 @@ export function EditorShell({ className, onBack, bootstrap }: EditorShellProps) 
 				resolutionLabel={resolutionLabelFor(getExportSize({ settings }))}
 				onOpenExportSettings={() => setActiveSheet("export")}
 				onExport={() => setActiveSheet("export")}
+				extra={topBarExtra}
 			/>
 			{/* NO tap-to-play on the stage (founder, 2026-08-22): the tap fired
 			    on the pointer-up that ENDED a preview gesture too — releasing
