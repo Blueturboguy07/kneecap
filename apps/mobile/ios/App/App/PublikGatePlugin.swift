@@ -397,6 +397,7 @@ final class PublikSignInViewController: UIViewController, WKNavigationDelegate, 
         look.image = UIImage(systemName: "ladybug")
         look.preferredSymbolConfigurationForImage = .init(pointSize: 15)
         look.baseForegroundColor = .black
+        look.contentInsets = .zero
         look.background.backgroundColor = UIColor(white: 0.93, alpha: 1)
         look.background.backgroundInsets = .init(top: 6, leading: 6, bottom: 6, trailing: 6)
         look.background.cornerRadius = 16

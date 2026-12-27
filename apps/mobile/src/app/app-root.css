@@ -112,6 +112,7 @@ body {
 .kc-home__header {
 	display: flex;
 	align-items: center;
+	gap: 8px;
 	justify-content: space-between;
 }
 
@@ -390,7 +391,7 @@ body {
 	white-space: nowrap;
 }
 
-@media (max-width: 410px) {
+@media (max-width: 430px) {
 	.kc-home__new-more {
 		display: none;
 	}
