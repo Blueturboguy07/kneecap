@@ -37,21 +37,22 @@ public struct SourcePlacement {
 	/// .rotationDegrees` == MediaProbe's preferredTransform decode) that
 	/// uprights the coded frame.
 	public let rotationDegrees: Int
-	/// The track's `naturalSize` (before the container rotation), or nil for
-	/// a still. The decoded buffer can have another shape: a file with
-	/// non-square pixels (1080x1080 stored, shown as 9:16) decodes to a
-	/// SQUARE buffer, and the export drew it squeezed into a square (1.0.14).
-	public let naturalSize: CGSize?
+	/// The shape of the full stored picture (pixel shape applied, no crop,
+	/// before the container rotation), or nil for a still. The decoded buffer
+	/// can have another shape: a file with non-square pixels (1080x1080
+	/// stored, shown as 9:16) decodes to a SQUARE buffer, and the export drew
+	/// it squeezed into a square (1.0.14).
+	public let frameShape: CGSize?
 	public let opacity: Double
 	/// Round 47: the clip's keyframe channels on the six visual paths, or
 	/// nil for a static clip. When set, `transform`/`opacity` above are the
 	/// BASE values and the per-frame values come from `resolved(at:)`.
 	public let animation: PlacementAnimation?
 
-	public init(transform: EdlTransform, rotationDegrees: Int, naturalSize: CGSize? = nil, opacity: Double, animation: PlacementAnimation? = nil) {
+	public init(transform: EdlTransform, rotationDegrees: Int, frameShape: CGSize? = nil, opacity: Double, animation: PlacementAnimation? = nil) {
 		self.transform = transform
 		self.rotationDegrees = rotationDegrees
-		self.naturalSize = naturalSize
+		self.frameShape = frameShape
 		self.opacity = opacity
 		self.animation = animation
 	}
@@ -73,7 +74,7 @@ public struct SourcePlacement {
 		return SourcePlacement(
 			transform: KeyframeEvaluator.resolveTransform(base: transform, channels: animation.channels, localTicks: localTicks),
 			rotationDegrees: rotationDegrees,
-			naturalSize: naturalSize,
+			frameShape: frameShape,
 			opacity: KeyframeEvaluator.resolveOpacity(base: opacity, channels: animation.channels, localTicks: localTicks),
 			animation: nil
 		)
@@ -554,8 +555,8 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 	/// Preview-parity placement — the Core Image mirror of the web renderer's
 	/// `computeVisualTransform` (frame-descriptor.ts):
 	///
-	///   0. give the buffer the shape of the track's `naturalSize`, when the
-	///      two differ (non-square pixels);
+	///   0. give the buffer the placement's `frameShape`, when the two differ
+	///      (non-square pixels);
 	///   1. upright the coded frame per the container rotation (custom
 	///      compositors get RAW buffers; `preferredTransform` is NOT applied);
 	///   2. contain-fit the upright frame into the render size
@@ -570,7 +571,7 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 	static func place(image: CIImage, placement: SourcePlacement, renderSize: CGSize) -> CIImage {
 		var result = image
 
-		if let natural = placement.naturalSize, let shape = Self.shapeCorrection(buffer: result.extent.size, natural: natural) {
+		if let frameShape = placement.frameShape, let shape = Self.shapeCorrection(buffer: result.extent.size, frameShape: frameShape) {
 			result = result.transformed(by: shape)
 		}
 		if let orientation = Self.orientation(fromRotationDegrees: placement.rotationDegrees) {
@@ -617,11 +618,11 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 	/// The scale from a decoded buffer to the shape its track is shown in, or
 	/// nil when both have the same aspect (within 1 %: coded sizes such as
 	/// 1920x1088 stay as they are) or a size is not usable.
-	static func shapeCorrection(buffer: CGSize, natural: CGSize) -> CGAffineTransform? {
-		guard buffer.width > 0, buffer.height > 0, natural.width > 0, natural.height > 0 else { return nil }
-		let ratio = (natural.width / natural.height) / (buffer.width / buffer.height)
+	static func shapeCorrection(buffer: CGSize, frameShape: CGSize) -> CGAffineTransform? {
+		guard buffer.width > 0, buffer.height > 0, frameShape.width > 0, frameShape.height > 0 else { return nil }
+		let ratio = (frameShape.width / frameShape.height) / (buffer.width / buffer.height)
 		guard ratio.isFinite, abs(ratio - 1) > 0.01 else { return nil }
-		return CGAffineTransform(scaleX: natural.width / buffer.width, y: natural.height / buffer.height)
+		return CGAffineTransform(scaleX: frameShape.width / buffer.width, y: frameShape.height / buffer.height)
 	}
 
 	/// EXIF orientation equivalent of the container's display rotation.

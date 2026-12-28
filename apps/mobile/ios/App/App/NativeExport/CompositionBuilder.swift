@@ -23,9 +23,9 @@ public struct BuiltComposition {
 	/// track never overlap each other). Image overlay clips have no lane;
 	/// they become `.still` layers in `VideoCompositionBuilder`.
 	public var overlayVideoTrackIDs: [String: CMPersistentTrackID]
-	/// `naturalSize` of each main and overlay VIDEO clip's source track: the
-	/// shape the frames must have (see `SourcePlacement.naturalSize`).
-	public var sourceNaturalSizes: [String: CGSize]
+	/// The shape the decoded frames of each main and overlay VIDEO clip must
+	/// have (see `SourcePlacement.frameShape`).
+	public var sourceFrameShapes: [String: CGSize]
 	/// The PACER lane under main-track IMAGE segments (round 28): a still
 	/// has no real media, and `AVAssetReaderVideoCompositionOutput` paces
 	/// composed frames purely by its REQUIRED source tracks' samples — an
@@ -67,6 +67,14 @@ public enum CompositionBuilderError: Error, CustomStringConvertible {
 }
 
 public enum CompositionBuilder {
+	/// The full stored picture with its pixel shape, before the rotation. Not
+	/// `naturalSize`: that is also cropped to the clean aperture, and the
+	/// decoded buffer is not.
+	private static func frameShape(of track: AVAssetTrack) async throws -> CGSize? {
+		guard let description = try await track.load(.formatDescriptions).first else { return nil }
+		return CMVideoFormatDescriptionGetPresentationDimensions(description, usePixelAspectRatio: true, useCleanAperture: false)
+	}
+
 	/// `resolveAssetURL` turns an `EdlAsset.sourceUri` into a real, locally
 	/// readable `URL` — kept as an injected closure (not baked into this
 	/// file) so the standalone verification harness can point every asset
@@ -127,7 +135,7 @@ public enum CompositionBuilder {
 		}
 
 		var mainTrackIDs: [String: CMPersistentTrackID] = [:]
-		var sourceNaturalSizes: [String: CGSize] = [:]
+		var sourceFrameShapes: [String: CGSize] = [:]
 		var audioRampInstructions: [AVMutableAudioMixInputParameters] = []
 		let audioParamsA = AVMutableAudioMixInputParameters(track: audioLaneA)
 		let audioParamsB = AVMutableAudioMixInputParameters(track: audioLaneB)
@@ -171,7 +179,7 @@ public enum CompositionBuilder {
 				}
 				lane.preferredTransform = try await videoTrack.load(.preferredTransform)
 				mainTrackIDs[clip.clipId] = lane.trackID
-				sourceNaturalSizes[clip.clipId] = try await videoTrack.load(.naturalSize)
+				sourceFrameShapes[clip.clipId] = try await frameShape(of: videoTrack)
 			}
 
 			if let audioTrack, !clip.muted {
@@ -280,7 +288,7 @@ public enum CompositionBuilder {
 					lane.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
 				}
 				overlayVideoTrackIDs[clip.clipId] = lane.trackID
-				sourceNaturalSizes[clip.clipId] = try await videoTrack.load(.naturalSize)
+				sourceFrameShapes[clip.clipId] = try await frameShape(of: videoTrack)
 
 				if !clip.muted, let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) {
 					if audioLane == nil {
@@ -480,7 +488,7 @@ public enum CompositionBuilder {
 			mainTrackIDs: mainTrackIDs,
 			transitionWindows: windows,
 			overlayVideoTrackIDs: overlayVideoTrackIDs,
-			sourceNaturalSizes: sourceNaturalSizes,
+			sourceFrameShapes: sourceFrameShapes,
 			stillPacerTrackID: stillPacerTrackID,
 			backgroundOnlyRanges: backgroundOnlyRanges,
 			audioMix: audioMix,
