@@ -154,7 +154,7 @@ describe("1.0.14: one version everywhere", () => {
 		expect([...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1])).toEqual(["1.0.14", "1.0.14"]);
 		expect([...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1])).toEqual(["15", "15"]);
 		const gradle = raw("apps/mobile/android/app/build.gradle");
-		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("14");
+		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("15");
 		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe("1.0.14");
 		expect(raw("apps/mobile/src/publik/publik.ts")).toContain('export const APP_VERSION = "1.0.14";');
 	});
