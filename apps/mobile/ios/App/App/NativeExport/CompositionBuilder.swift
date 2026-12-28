@@ -23,6 +23,9 @@ public struct BuiltComposition {
 	/// track never overlap each other). Image overlay clips have no lane;
 	/// they become `.still` layers in `VideoCompositionBuilder`.
 	public var overlayVideoTrackIDs: [String: CMPersistentTrackID]
+	/// `naturalSize` of each main and overlay VIDEO clip's source track: the
+	/// shape the frames must have (see `SourcePlacement.naturalSize`).
+	public var sourceNaturalSizes: [String: CGSize]
 	/// The PACER lane under main-track IMAGE segments (round 28): a still
 	/// has no real media, and `AVAssetReaderVideoCompositionOutput` paces
 	/// composed frames purely by its REQUIRED source tracks' samples — an
@@ -124,6 +127,7 @@ public enum CompositionBuilder {
 		}
 
 		var mainTrackIDs: [String: CMPersistentTrackID] = [:]
+		var sourceNaturalSizes: [String: CGSize] = [:]
 		var audioRampInstructions: [AVMutableAudioMixInputParameters] = []
 		let audioParamsA = AVMutableAudioMixInputParameters(track: audioLaneA)
 		let audioParamsB = AVMutableAudioMixInputParameters(track: audioLaneB)
@@ -167,6 +171,7 @@ public enum CompositionBuilder {
 				}
 				lane.preferredTransform = try await videoTrack.load(.preferredTransform)
 				mainTrackIDs[clip.clipId] = lane.trackID
+				sourceNaturalSizes[clip.clipId] = try await videoTrack.load(.naturalSize)
 			}
 
 			if let audioTrack, !clip.muted {
@@ -275,6 +280,7 @@ public enum CompositionBuilder {
 					lane.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
 				}
 				overlayVideoTrackIDs[clip.clipId] = lane.trackID
+				sourceNaturalSizes[clip.clipId] = try await videoTrack.load(.naturalSize)
 
 				if !clip.muted, let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) {
 					if audioLane == nil {
@@ -474,6 +480,7 @@ public enum CompositionBuilder {
 			mainTrackIDs: mainTrackIDs,
 			transitionWindows: windows,
 			overlayVideoTrackIDs: overlayVideoTrackIDs,
+			sourceNaturalSizes: sourceNaturalSizes,
 			stillPacerTrackID: stillPacerTrackID,
 			backgroundOnlyRanges: backgroundOnlyRanges,
 			audioMix: audioMix,

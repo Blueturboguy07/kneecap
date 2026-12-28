@@ -688,6 +688,26 @@ let textOnlyFrame = try extractFrame(from: textOnlyURL, at: 2.0)
 check(fractionOfPixelsNearColor(textOnlyFrame, target: (0, 202, 224), tolerance: 60) > 0.0005, "the text shows in a text-only export")
 check(fractionOfPixelsNearColor(textOnlyFrame, target: tailBackground, tolerance: 40, yFraction: 0.80..<0.98) > 0.9, "a text-only export shows the canvas colour under the text")
 
+// --- Non-square pixels (1.0.14): a file that stores 1080x1080 pixels and is
+// shown as 9:16 decodes to a SQUARE buffer. The export must fill the vertical
+// frame; before 1.0.14 it drew the picture squeezed into a square between two
+// black bars. The source is all white, so a black top band is the fault. ---
+print("== Non-square pixels: a 9:16 video stored as 1080x1080 fills the 9:16 export ==")
+let paspURL = workDir.appendingPathComponent("non-square-pixels.mp4")
+try await writeNonSquarePixelClip(to: paspURL)
+let paspProbe = try await MediaProbe.probe(url: paspURL)
+check(paspProbe.width < paspProbe.height, "the source is shown vertical (got \(paspProbe.width)x\(paspProbe.height))")
+var paspJson = portraitEdlJson
+paspJson["transitions"] = [] as [[String: Any]]
+var paspMain = (paspJson["tracks"] as! [[String: Any]])[0]
+paspMain["clips"] = [clipDict(id: "clip-pasp", assetId: "asset-1", start: 0, duration: t(1.0), sourceStart: 0, sourceEnd: t(1.0), speedNum: 1, speedDen: 1, volumeDb: 0, effects: [])]
+paspJson["tracks"] = [paspMain]
+paspJson["overlays"] = [] as [[String: Any]]
+let paspOut = workDir.appendingPathComponent("non-square-pixels-export.mp4")
+_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: paspJson), resolveAssetURL: { _ in paspURL }, outputURL: paspOut, onProgress: { _ in })
+let paspTop = meanBrightness(try extractFrame(from: paspOut, at: 0.5), xFraction: 0.1..<0.9, yFraction: 0.04..<0.14)
+check(paspTop > 200, "the picture reaches the top of the frame (brightness \(String(format: "%.1f", paspTop)))")
+
 print("\nALL CHECKS PASSED")
 		exitCode = 0
 	} catch {
@@ -698,6 +718,39 @@ print("\nALL CHECKS PASSED")
 }
 
 semaphore.wait()
+
+/// One second of white, stored as 1080x1080 pixels with a 9:16 pixel shape.
+func writeNonSquarePixelClip(to url: URL) async throws {
+	let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+	let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+		AVVideoCodecKey: AVVideoCodecType.h264,
+		AVVideoWidthKey: 1080,
+		AVVideoHeightKey: 1080,
+		AVVideoPixelAspectRatioKey: [
+			AVVideoPixelAspectRatioHorizontalSpacingKey: 9,
+			AVVideoPixelAspectRatioVerticalSpacingKey: 16,
+		],
+	])
+	let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+	writer.add(input)
+	guard writer.startWriting() else { fail("non-square clip: \(String(describing: writer.error))") }
+	writer.startSession(atSourceTime: .zero)
+	var made: CVPixelBuffer?
+	CVPixelBufferCreate(kCFAllocatorDefault, 1080, 1080, kCVPixelFormatType_32BGRA, nil, &made)
+	guard let buffer = made else { fail("non-square clip: no pixel buffer") }
+	CVPixelBufferLockBaseAddress(buffer, [])
+	memset(CVPixelBufferGetBaseAddress(buffer)!, 255, CVPixelBufferGetDataSize(buffer))
+	CVPixelBufferUnlockBaseAddress(buffer, [])
+	for frame in 0..<30 {
+		while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+		guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)) else {
+			fail("non-square clip: \(String(describing: writer.error))")
+		}
+	}
+	input.markAsFinished()
+	await writer.finishWriting()
+	if let error = writer.error { throw error }
+}
 
 // MARK: - Frame extraction + pixel diff helpers (no external deps)
 

@@ -100,6 +100,7 @@ public enum VideoCompositionBuilder {
 			return SourcePlacement(
 				transform: clip.transform,
 				rotationDegrees: rotation,
+				naturalSize: built.sourceNaturalSizes[clipId],
 				opacity: clip.opacity,
 				animation: PlacementAnimation.make(clip: clip, clipStartTicks: insertStartByClipId[clipId] ?? clip.startTicks)
 			)
@@ -128,6 +129,7 @@ public enum VideoCompositionBuilder {
 				let placement = SourcePlacement(
 					transform: clip.transform,
 					rotationDegrees: rotation,
+					naturalSize: built.sourceNaturalSizes[clip.clipId],
 					opacity: clip.opacity,
 					// Overlay clips in `edl` are already remapped to OUTPUT time
 					// (this is `built.remappedEdl`), so their startTicks is local zero.
