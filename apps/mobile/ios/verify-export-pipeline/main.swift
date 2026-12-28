@@ -688,6 +688,43 @@ let textOnlyFrame = try extractFrame(from: textOnlyURL, at: 2.0)
 check(fractionOfPixelsNearColor(textOnlyFrame, target: (0, 202, 224), tolerance: 60) > 0.0005, "the text shows in a text-only export")
 check(fractionOfPixelsNearColor(textOnlyFrame, target: tailBackground, tolerance: 40, yFraction: 0.80..<0.98) > 0.9, "a text-only export shows the canvas colour under the text")
 
+// --- Non-square pixels (1.0.14): a file that stores 1080x1080 pixels and is
+// shown as 9:16 decodes to a SQUARE buffer. The export must fill the vertical
+// frame; before 1.0.14 it drew the picture squeezed into a square between two
+// black bars. The source is all white, so a black top band is the fault. ---
+print("== Non-square pixels: a 9:16 video stored as 1080x1080 fills the 9:16 export ==")
+let paspURL = workDir.appendingPathComponent("non-square-pixels.mp4")
+try await writeWhiteClip(to: paspURL, width: 1080, height: 1080, pixelAspect: (9, 16), cleanAperture: (1080, 1080))
+let paspProbe = try await MediaProbe.probe(url: paspURL)
+check(paspProbe.width < paspProbe.height, "the source is shown vertical (got \(paspProbe.width)x\(paspProbe.height))")
+var paspJson = portraitEdlJson
+paspJson["transitions"] = [] as [[String: Any]]
+var paspMain = (paspJson["tracks"] as! [[String: Any]])[0]
+paspMain["clips"] = [clipDict(id: "clip-pasp", assetId: "asset-1", start: 0, duration: t(1.0), sourceStart: 0, sourceEnd: t(1.0), speedNum: 1, speedDen: 1, volumeDb: 0, effects: [])]
+paspJson["tracks"] = [paspMain]
+paspJson["overlays"] = [] as [[String: Any]]
+let paspOut = workDir.appendingPathComponent("non-square-pixels-export.mp4")
+_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: paspJson), resolveAssetURL: { _ in paspURL }, outputURL: paspOut, onProgress: { _ in })
+let paspTop = meanBrightness(try extractFrame(from: paspOut, at: 0.5), xFraction: 0.1..<0.9, yFraction: 0.04..<0.14)
+check(paspTop > 200, "the picture reaches the top of the frame (brightness \(String(format: "%.1f", paspTop)))")
+
+// A clean aperture (a crop to 1440x1080) is in `naturalSize`, but the decoded
+// buffer still holds the full 1920x1080 picture. That picture must keep its
+// shape: 608 of the 1920 rows. Squeezed into 4:3 it covers 810 rows, and the
+// band just above the right picture is then white.
+print("== Clean aperture: a 1920x1080 video with a 1440x1080 crop is not squeezed ==")
+let clapURL = workDir.appendingPathComponent("clean-aperture.mp4")
+try await writeWhiteClip(to: clapURL, width: 1920, height: 1080, pixelAspect: (1, 1), cleanAperture: (1440, 1080))
+let clapProbe = try await MediaProbe.probe(url: clapURL)
+check(clapProbe.width == 1440 && clapProbe.height == 1080, "the source has the crop (got \(clapProbe.width)x\(clapProbe.height))")
+let clapOut = workDir.appendingPathComponent("clean-aperture-export.mp4")
+_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: paspJson), resolveAssetURL: { _ in clapURL }, outputURL: clapOut, onProgress: { _ in })
+let clapFrame = try extractFrame(from: clapOut, at: 0.5)
+let clapMiddle = meanBrightness(clapFrame, xFraction: 0.1..<0.9, yFraction: 0.36..<0.64)
+let clapAbove = meanBrightness(clapFrame, xFraction: 0.1..<0.9, yFraction: 0.30..<0.33)
+check(clapMiddle > 200, "the picture is in the middle (brightness \(String(format: "%.1f", clapMiddle)))")
+check(clapAbove < 40, "the picture keeps its 16:9 shape (brightness above it \(String(format: "%.1f", clapAbove)))")
+
 print("\nALL CHECKS PASSED")
 		exitCode = 0
 	} catch {
@@ -698,6 +735,46 @@ print("\nALL CHECKS PASSED")
 }
 
 semaphore.wait()
+
+/// One second of white, stored as width x height pixels with the given pixel
+/// shape and clean aperture (centred crop).
+func writeWhiteClip(to url: URL, width: Int, height: Int, pixelAspect: (Int, Int), cleanAperture: (Int, Int)) async throws {
+	let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+	let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+		AVVideoCodecKey: AVVideoCodecType.h264,
+		AVVideoWidthKey: width,
+		AVVideoHeightKey: height,
+		AVVideoPixelAspectRatioKey: [
+			AVVideoPixelAspectRatioHorizontalSpacingKey: pixelAspect.0,
+			AVVideoPixelAspectRatioVerticalSpacingKey: pixelAspect.1,
+		],
+		AVVideoCleanApertureKey: [
+			AVVideoCleanApertureWidthKey: cleanAperture.0,
+			AVVideoCleanApertureHeightKey: cleanAperture.1,
+			AVVideoCleanApertureHorizontalOffsetKey: 0,
+			AVVideoCleanApertureVerticalOffsetKey: 0,
+		],
+	])
+	let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+	writer.add(input)
+	guard writer.startWriting() else { fail("white clip: \(String(describing: writer.error))") }
+	writer.startSession(atSourceTime: .zero)
+	var made: CVPixelBuffer?
+	CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &made)
+	guard let buffer = made else { fail("white clip: no pixel buffer") }
+	CVPixelBufferLockBaseAddress(buffer, [])
+	memset(CVPixelBufferGetBaseAddress(buffer)!, 255, CVPixelBufferGetDataSize(buffer))
+	CVPixelBufferUnlockBaseAddress(buffer, [])
+	for frame in 0..<30 {
+		while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+		guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)) else {
+			fail("white clip: \(String(describing: writer.error))")
+		}
+	}
+	input.markAsFinished()
+	await writer.finishWriting()
+	if let error = writer.error { throw error }
+}
 
 // MARK: - Frame extraction + pixel diff helpers (no external deps)
 
