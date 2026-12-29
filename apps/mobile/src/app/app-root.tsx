@@ -36,6 +36,7 @@ import { closeEditorProject, projectHasElements, waitForCloseWork } from "./clos
 import { CrashBoundary } from "./crash-screen";
 import { SettingsScreen } from "./settings-screen";
 import { BugButton } from "../publik/bug-button";
+import { phone } from "../publik/report";
 
 const NOOP_BOOTSTRAP = async () => {};
 
@@ -184,6 +185,11 @@ function HomeScreen({
 		// comment instead of a rule disable).
 		void editor.project.loadAllProjects();
 	}, []);
+
+	// The step "Found a bug? Have an idea?": once, on a quiet home page, after the first-run screen.
+	const quiet = useRef(false);
+	quiet.current = listLoaded && !busy;
+	useEffect(() => PublikReport.step({ ready: () => phone.firstRunOver && quiet.current }), []);
 
 	/** Runs an engine task with the busy/error plumbing. `open` decides
 	 *  whether the editor is entered afterwards: creating/loading a project

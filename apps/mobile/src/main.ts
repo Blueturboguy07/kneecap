@@ -18,7 +18,7 @@
  * full reload rather than trying to unmount one world and boot the other —
  * this is a hidden debug switch, not user-facing navigation.
  */
-import { visit } from "./publik/report";
+import { phone, visit } from "./publik/report";
 
 declare const __KNEECAP_DEBUG_TOOLS__: boolean;
 /** "publik-gate-mode:required" or "publik-gate-mode:optional" (vite.config.ts). CI reads it in the built bundle
@@ -69,7 +69,10 @@ async function boot() {
 	// The native first-run screen (FirstRunView.swift / FirstRunActivity.java),
 	// once per install, AFTER the gate. It covers the app, so the editor may
 	// mount under it: the wait has a limit.
-	await Promise.race([showFirstRun(), new Promise<void>((resolve) => setTimeout(resolve, FIRST_RUN_WAIT_MS))]);
+	const firstRun = showFirstRun().finally(() => {
+		phone.firstRunOver = true;
+	});
+	await Promise.race([firstRun, new Promise<void>((resolve) => setTimeout(resolve, FIRST_RUN_WAIT_MS))]);
 
 	if (__KNEECAP_DEBUG_TOOLS__ && window.location.hash.startsWith(DIAGNOSTICS_HASH)) {
 		const { mountLegacyHarness } = await import("./legacy-harness");

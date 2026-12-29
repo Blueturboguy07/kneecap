@@ -29,6 +29,11 @@ describe("Report a Bug", () => {
 		expect(read(ANDROID + "res/layout/activity_first_run.xml")).toContain('android:clipToPadding="false"');
 	});
 
+	it("the step comes on the home page, after the native first-run screen", () => {
+		expect(read(APP + "app/app-root.tsx")).toContain("PublikReport.step({ ready: () => phone.firstRunOver && quiet.current })");
+		expect(read(APP + "main.ts")).toContain("phone.firstRunOver = true");
+	});
+
 	it("the page may call publik, and nothing else outside the app", () => {
 		expect(read(APP + "publik/publik-report.js")).toContain('const APP_SLUG = "kneecap"');
 		const policy = /connect-src ([^"]+)"/.exec(read("apps/mobile/index.html"))?.[1] ?? "";

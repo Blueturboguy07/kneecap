@@ -11,6 +11,9 @@ import { APP_VERSION, readCredential } from "./publik";
 
 export type ReportPage = "Sign in" | "First start" | "Projects" | "Settings" | "Licenses" | "Editor" | "Error page";
 
+/** The native first-run screen covers the app until this is true (main.ts). */
+export const phone = { firstRunOver: false };
+
 const visited: ReportPage[] = [];
 /** The person sees this page now. */
 export function visit(page: ReportPage): void {
