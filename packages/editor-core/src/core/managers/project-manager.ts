@@ -18,6 +18,7 @@ import {
 	getAdoptedCanvasSizeForImportedMedia,
 } from "@/canvas/sizes";
 import type { TCanvasSize } from "@/project/types";
+import { encodeThumbnail, isFullSizeThumbnail, shrinkThumbnail } from "@/project/thumbnail";
 import { DEFAULT_FPS } from "@/fps/defaults";
 import { buildDefaultScene, getProjectDurationFromScenes } from "@/timeline/scenes";
 import { buildScene } from "@/services/renderer/scene-builder";
@@ -46,6 +47,7 @@ export class ProjectManager {
 	private savedProjects: TProjectMetadata[] = [];
 	private isLoading = true;
 	private isInitialized = false;
+	private isShrinkingThumbnails = false;
 	private invalidProjectIds = new Set<string>();
 	private storageMigrationPromise: Promise<void> | null = null;
 	private listeners = new Set<() => void>();
@@ -262,6 +264,7 @@ export class ProjectManager {
 				const metadata = await storageService.loadAllProjectsMetadata();
 				this.savedProjects = metadata;
 				this.notify();
+				void this.shrinkOldThumbnails();
 			} catch (error) {
 				console.error("Failed to load projects:", error);
 			} finally {
@@ -714,10 +717,30 @@ export class ProjectManager {
 			targetCanvas: tempCanvas,
 		});
 
-		const thumbnailDataUrl = tempCanvas.toDataURL("image/png");
+		const thumbnailDataUrl = encodeThumbnail({ source: tempCanvas, ...canvasSize });
 
 		await this.updateThumbnail({ thumbnail: thumbnailDataUrl });
 		return true;
+	}
+
+	/** Makes the full-size thumbnails of older versions small, one after the other, after the list shows. */
+	private async shrinkOldThumbnails(): Promise<void> {
+		if (this.isShrinkingThumbnails) return;
+		this.isShrinkingThumbnails = true;
+		for (const { id, thumbnail } of this.savedProjects) {
+			if (!isFullSizeThumbnail(thumbnail)) continue;
+			try {
+				const small = await shrinkThumbnail({ thumbnail });
+				if (!(await storageService.replaceThumbnail({ id, from: thumbnail, to: small }))) continue;
+				this.savedProjects = this.savedProjects.map((project) =>
+					project.id === id && project.thumbnail === thumbnail ? { ...project, thumbnail: small } : project,
+				);
+				this.notify();
+			} catch (error) {
+				console.error("Failed to make a project thumbnail small:", error);
+			}
+		}
+		this.isShrinkingThumbnails = false;
 	}
 
 	private updateMetadata(project: TProject): void {

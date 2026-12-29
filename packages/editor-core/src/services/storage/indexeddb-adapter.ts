@@ -65,6 +65,34 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 		});
 	}
 
+	/** Reads and writes one record in one transaction, so no other save can come between.
+	 *  `change` returns null to leave the record as it is. True when the record changed. */
+	async update({
+		key,
+		change,
+	}: {
+		key: string;
+		change: (value: T) => T | null;
+	}): Promise<boolean> {
+		const db = await this.getDB();
+		const transaction = db.transaction([this.storeName], "readwrite");
+		const store = transaction.objectStore(this.storeName);
+
+		return new Promise((resolve, reject) => {
+			let changed = false;
+			transaction.onerror = () => reject(transaction.error);
+			transaction.onabort = () => reject(transaction.error);
+			transaction.oncomplete = () => resolve(changed);
+			const request = store.get(key);
+			request.onsuccess = () => {
+				const next = request.result ? change(request.result) : null;
+				if (!next) return;
+				changed = true;
+				store.put(next);
+			};
+		});
+	}
+
 	async remove(key: string): Promise<void> {
 		const db = await this.getDB();
 		const transaction = db.transaction([this.storeName], "readwrite");
