@@ -837,20 +837,26 @@ export async function importAndPlaceMedia({
 		allowMultiple: true,
 		onProgress,
 	});
+	// Files picked together go one after the other. With one start time for all of them, only the
+	// first got a place on the main track: each other film became a full-size layer on top, and the
+	// phone decoded and drew all of them for each frame (report d393fb94).
+	let startTime = editor.playback.getCurrentTime();
 	for (const asset of imported) {
+		// `||`, not `??`: a native image import probes durationMicros: 0,
+		// and a 0-length clip is invisible/untrimmable (found on device
+		// 2026-08-19 alongside the image-proxy fix).
+		const duration = mediaTimeFromSeconds({ seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC });
 		const create = buildElementFromMedia({
 			mediaId: asset.id,
 			mediaType: asset.type,
 			name: asset.name,
-			// `||`, not `??`: a native image import probes durationMicros: 0,
-			// and a 0-length clip is invisible/untrimmable (found on device
-			// 2026-08-19 alongside the image-proxy fix).
-			duration: mediaTimeFromSeconds({ seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC }),
-			startTime: editor.playback.getCurrentTime(),
+			duration,
+			startTime,
 		});
 		editor.command.execute({
 			command: new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "video" } }),
 		});
+		startTime = addMediaTime({ a: startTime, b: duration });
 	}
 	return imported.length;
 }
