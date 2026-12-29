@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { EditorCore, type TProject } from "@kneecap/editor-core";
-import { ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
+import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
 import { getNativeBridge, type NativeBridge } from "@kneecap/native-bridge";
 import { importAndPlaceMedia } from "./actions";
 
@@ -44,10 +44,8 @@ afterEach(() => {
 	EditorCore.reset();
 });
 
-// Report d393fb94 ("drops fps"): films picked together all started at the playhead. Only the first
-// one got a place on the main track. Each other film became a full-size layer on top, so the phone
-// decoded and drew all of them for each frame.
-test("films picked together go one after the other on the main track", async () => {
+/** The person picks films of 2, 3 and 4 seconds with "+". */
+async function pickThreeFilms() {
 	bridge.pickMedia = async () =>
 		[2, 3, 4].map((seconds) => ({
 			id: `film-${seconds}`,
@@ -79,10 +77,26 @@ test("films picked together go one after the other on the main track", async () 
 	spyOn(editor.timeline, "deleteElements").mockImplementation(() => {});
 	spyOn(console, "error").mockImplementation(() => {});
 	expect(await importAndPlaceMedia({ editor })).toBe(3);
-
 	const { main, overlay } = editor.scenes.getActiveScene().tracks;
 	expect(overlay).toHaveLength(0);
-	expect(main.elements.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND])).toEqual([
+	return main.elements.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND]);
+}
+
+// Report d393fb94 ("drops fps"): films picked together all started at the playhead. Only the first
+// one got a place on the main track. Each other film became a full-size layer on top, so the phone
+// decoded and drew all of them for each frame.
+test("films picked together go one after the other on the main track", async () => {
+	expect(await pickThreeFilms()).toEqual([
+		[0, 2],
+		[2, 3],
+		[5, 4],
+	]);
+});
+
+// The first clip of an empty main track goes to 0:00, also when the playhead is later.
+test("films picked together leave no black gap when the playhead is not at 0:00", async () => {
+	spyOn(EditorCore.getInstance().playback, "getCurrentTime").mockReturnValue(mediaTimeFromSeconds({ seconds: 3 }));
+	expect(await pickThreeFilms()).toEqual([
 		[0, 2],
 		[2, 3],
 		[5, 4],

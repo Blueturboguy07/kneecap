@@ -853,10 +853,11 @@ export async function importAndPlaceMedia({
 			duration,
 			startTime,
 		});
-		editor.command.execute({
-			command: new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "video" } }),
-		});
-		startTime = addMediaTime({ a: startTime, b: duration });
+		const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "video" } });
+		editor.command.execute({ command });
+		// The first clip of an empty main track goes to 0:00, not to the playhead.
+		const placed = getElement({ editor, ref: { trackId: command.getTrackId() ?? "", elementId: command.getElementId() } });
+		startTime = addMediaTime({ a: placed?.startTime ?? startTime, b: duration });
 	}
 	return imported.length;
 }
