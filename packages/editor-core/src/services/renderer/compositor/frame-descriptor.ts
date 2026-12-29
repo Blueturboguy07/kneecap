@@ -139,10 +139,10 @@ async function collectNode({
 		const textureId = `${path}:blur-background`;
 		const { width, height } = renderer;
 		const { backdropSource, passes } = node.resolved;
-		// Backdrop pixels come from a decoded video/image frame whose identity
-		// already changes when it changes. Hashing the source reference is
-		// enough to let us skip redraws on frozen frames.
-		const contentHash = `blur:${identityKey(backdropSource.source)}:${backdropSource.width}x${backdropSource.height}:${width}x${height}`;
+		// Backdrop pixels come from a decoded video/image frame. The video cache
+		// draws new frames into the same 3 canvases, so the hash takes the time
+		// of the frame too. Frozen frames still skip the redraw.
+		const contentHash = `blur:${identityKey(backdropSource.source)}:${backdropSource.sourceTime ?? ""}:${backdropSource.width}x${backdropSource.height}:${width}x${height}`;
 		textures.set(textureId, {
 			kind: "rendered",
 			id: textureId,
@@ -308,6 +308,7 @@ async function collectVisualSourceNode({
 		kind: "external",
 		id: textureId,
 		source,
+		version: node instanceof GraphicNode ? undefined : (node.resolved as ResolvedVisualSourceNodeState).sourceTime,
 		width: sourceWidth,
 		height: sourceHeight,
 	});

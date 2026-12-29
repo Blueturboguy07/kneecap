@@ -17,6 +17,8 @@ export type BlurBackgroundNodeParams = {
 
 export type BackdropSource = {
 	source: CanvasImageSource;
+	/** The time of the film frame, as in ResolvedVisualSourceNodeState. */
+	sourceTime?: number;
 	width: number;
 	height: number;
 };
