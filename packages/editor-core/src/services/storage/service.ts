@@ -284,6 +284,17 @@ class StorageService {
 		);
 	}
 
+	/** Changes only the thumbnail of a stored project, and only when it is still `from`. */
+	async replaceThumbnail({ id, from, to }: { id: string; from: string; to: string }): Promise<boolean> {
+		return this.projectsAdapter.update({
+			key: id,
+			change: (project) =>
+				project.metadata?.thumbnail === from
+					? { ...project, metadata: { ...project.metadata, thumbnail: to } }
+					: null,
+		});
+	}
+
 	async deleteProject({ id }: { id: string }): Promise<void> {
 		await this.projectsAdapter.remove(id);
 	}

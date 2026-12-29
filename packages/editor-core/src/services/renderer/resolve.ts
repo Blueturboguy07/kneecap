@@ -243,6 +243,7 @@ async function resolveVideoNode({
 	return {
 		...visualState,
 		source: frame.canvas,
+		sourceTime: frame.timestamp,
 		sourceWidth: frame.canvas.width,
 		sourceHeight: frame.canvas.height,
 	};
@@ -543,6 +544,7 @@ async function resolveBackdropSource({
 
 		return {
 			source: frame.canvas,
+			sourceTime: frame.timestamp,
 			width: frame.canvas.width,
 			height: frame.canvas.height,
 		};

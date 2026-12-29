@@ -27,6 +27,8 @@ export interface ResolvedVisualNodeState {
 
 export interface ResolvedVisualSourceNodeState extends ResolvedVisualNodeState {
 	source: CanvasImageSource;
+	/** The time of the film frame: the video cache draws new frames into the same 3 canvases. */
+	sourceTime?: number;
 	sourceWidth: number;
 	sourceHeight: number;
 }
