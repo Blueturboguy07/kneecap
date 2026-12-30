@@ -68,6 +68,8 @@ extension NativeBridgePlugin {
             )
             self.activePickerCoordinator = coordinator
             picker.delegate = coordinator
+            // A swipe down closes the picker with no word to `picker.delegate`.
+            picker.presentationController?.delegate = coordinator
             presenter.present(picker, animated: true)
         }
     }
@@ -153,11 +155,13 @@ extension NativeBridgePlugin {
                     thumbnailUris: thumbURLs.map { $0.path }
                 )
             } catch {
+                let fault = ImportFault.payload(error)
                 self.emitProxyProgress(
                     assetId: assetId,
                     stage: "error",
                     fraction: 1,
-                    error: String(describing: error)
+                    error: fault["error"] as? String,
+                    reason: fault["reason"] as? String
                 )
             }
         }
@@ -232,7 +236,8 @@ extension NativeBridgePlugin {
         proxyWidth: Int? = nil,
         proxyHeight: Int? = nil,
         thumbnailUris: [String]? = nil,
-        error: String? = nil
+        error: String? = nil,
+        reason: String? = nil
     ) {
         var data: [String: Any] = ["assetId": assetId, "stage": stage, "fraction": fraction]
         if let proxyUri { data["proxyUri"] = proxyUri }
@@ -240,6 +245,7 @@ extension NativeBridgePlugin {
         if let proxyHeight { data["proxyHeight"] = proxyHeight }
         if let thumbnailUris { data["thumbnailUris"] = thumbnailUris }
         if let error { data["error"] = error }
+        if let reason { data["reason"] = reason }
         notifyListeners("proxyProgress", data: data)
     }
 }
@@ -249,7 +255,7 @@ extension NativeBridgePlugin {
 /// call (rather than reusing one delegate across calls) so concurrent
 /// `pickMedia` calls (not expected from the JS side today, but not
 /// forbidden by the bridge contract either) can't cross-talk.
-final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
+final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     private let call: CAPPluginCall
     private let emitPickProgress: ([String: Any]) -> Void
     private let onFinished: () -> Void
@@ -262,6 +268,13 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
         self.call = call
         self.emitPickProgress = emitPickProgress
         self.onFinished = onFinished
+    }
+
+    /// The person closed the picker with a swipe down: the same as Cancel. iOS does not call this for `dismiss`.
+    /// Without an answer the editor waited for ever under "Choosing media…", and no import worked (report 7f9908ca).
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        call.resolve(["handles": []])
+        onFinished()
     }
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
@@ -298,19 +311,18 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
                         "fraction": 1,
                     ])
                     handles.append(handleDict)
-                case .failed(let reason):
+                case .failed(let fault):
                     // A dropped item must be VISIBLE: with every item failing
                     // (e.g. iCloud originals with no network) the old silent
                     // nil-drop resolved `handles: []` — indistinguishable
                     // from a user cancel, and the app just sat there
                     // (founder's iPhone, 2026-08-19).
-                    emitPickProgress([
+                    emitPickProgress(fault.merging([
                         "index": index,
                         "total": results.count,
                         "stage": "error",
                         "fraction": 1,
-                        "error": reason,
-                    ])
+                    ]) { $1 })
                 }
             }
             call.resolve(["handles": handles])
@@ -320,7 +332,8 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
 
     enum ImportOutcome {
         case imported([String: Any])
-        case failed(String)
+        /// `ImportFault.payload`: `error` and `reason` of the pickProgress event.
+        case failed([String: Any])
     }
 
     /// Thread-safe holder so the KVO observation can be created after the
@@ -377,7 +390,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
             typeIdentifier = UTType.image.identifier
             kind = "image"
         } else {
-            return .failed("item has neither a movie nor an image representation")
+            return .failed(["error": "no movie and no image: \(provider.registeredTypeIdentifiers)", "reason": "format"])
         }
 
         let assetId = UUID().uuidString
@@ -390,7 +403,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
         // only feedback that exists, so it's observed and forwarded.
         enum LoadResult {
             case success(URL)
-            case failure(String)
+            case failure([String: Any])
         }
         // The observation's lifetime must be OURS, invalidated before the
         // Progress deallocates — tying it to the Progress via an associated
@@ -402,11 +415,11 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
             let progress = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { tempURL, error in
                 observationBox.invalidate()
                 if let error {
-                    continuation.resume(returning: .failure(error.localizedDescription))
+                    continuation.resume(returning: .failure(ImportFault.payload(error)))
                     return
                 }
                 guard let tempURL else {
-                    continuation.resume(returning: .failure("no file representation returned"))
+                    continuation.resume(returning: .failure(["error": "no file"]))
                     return
                 }
                 let ext = tempURL.pathExtension.isEmpty
@@ -420,7 +433,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
                     )
                     continuation.resume(returning: .success(copied))
                 } catch {
-                    continuation.resume(returning: .failure("copy into custody failed: \(error.localizedDescription)"))
+                    continuation.resume(returning: .failure(ImportFault.payload(error)))
                 }
             }
             observationBox.observation = progress.observe(\.fractionCompleted, options: [.new]) { prog, _ in
@@ -432,7 +445,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
         let custodyURL: URL
         switch outcome {
         case .success(let url): custodyURL = url
-        case .failure(let reason): return .failed(reason)
+        case .failure(let fault): return .failed(fault)
         }
 
         if kind == "image" {
@@ -455,7 +468,8 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
         }
 
         guard let probed = try? await MediaProbe.probe(url: custodyURL) else {
-            return .failed("probe failed — unsupported or corrupt media")
+            try? FileManager.default.removeItem(at: custodyURL)
+            return .failed(["error": "probe failed", "reason": "format"])
         }
         let attrs = try? FileManager.default.attributesOfItem(atPath: custodyURL.path)
         let sizeBytes = (attrs?[.size] as? Int) ?? 0
@@ -499,9 +513,17 @@ extension NativeBridgePlugin {
             }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.audio], asCopy: true)
             picker.allowsMultipleSelection = allowMultiple
-            let coordinator = AudioDocumentPickerCoordinator(call: call, onFinished: { [weak self] in
-                self?.activePickerCoordinator = nil
-            })
+            let coordinator = AudioDocumentPickerCoordinator(
+                call: call,
+                emitPickProgress: { [weak self] payload in
+                    DispatchQueue.main.async {
+                        self?.notifyListeners("pickProgress", data: payload)
+                    }
+                },
+                onFinished: { [weak self] in
+                    self?.activePickerCoordinator = nil
+                }
+            )
             self.activePickerCoordinator = coordinator
             picker.delegate = coordinator
             presenter.present(picker, animated: true)
@@ -524,7 +546,7 @@ extension NativeBridgePlugin {
             return
         }
         Task {
-            if let handle = await AudioDocumentPickerCoordinator.importAudio(from: sourceURL) {
+            if let handle = try? await AudioDocumentPickerCoordinator.importAudio(from: sourceURL) {
                 call.resolve(["handles": [handle]])
             } else {
                 call.reject("could not copy public/\(path) into media custody", "IO_ERROR")
@@ -535,10 +557,16 @@ extension NativeBridgePlugin {
 
 final class AudioDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     private let call: CAPPluginCall
+    private let emitPickProgress: ([String: Any]) -> Void
     private let onFinished: () -> Void
 
-    init(call: CAPPluginCall, onFinished: @escaping () -> Void) {
+    init(
+        call: CAPPluginCall,
+        emitPickProgress: @escaping ([String: Any]) -> Void,
+        onFinished: @escaping () -> Void
+    ) {
         self.call = call
+        self.emitPickProgress = emitPickProgress
         self.onFinished = onFinished
     }
 
@@ -549,12 +577,20 @@ final class AudioDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         let call = self.call
+        let emitPickProgress = self.emitPickProgress
         let onFinished = self.onFinished
         Task {
             var handles: [[String: Any]] = []
-            for url in urls {
-                if let handle = await AudioDocumentPickerCoordinator.importAudio(from: url) {
-                    handles.append(handle)
+            for (index, url) in urls.enumerated() {
+                do {
+                    handles.append(try await AudioDocumentPickerCoordinator.importAudio(from: url))
+                } catch {
+                    emitPickProgress(ImportFault.payload(error).merging([
+                        "index": index,
+                        "total": urls.count,
+                        "stage": "error",
+                        "fraction": 1,
+                    ]) { $1 })
                 }
             }
             call.resolve(["handles": handles])
@@ -563,22 +599,16 @@ final class AudioDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     }
 
     /// Copies one audio file into media custody and probes it: the handle a
-    /// pick resolves with. nil when the copy fails. Used by the Files picker
+    /// pick resolves with. Throws when the copy fails. Used by the Files picker
     /// and by the bundled sounds (`importBundledAudio`).
-    static func importAudio(from url: URL) async -> [String: Any]? {
+    static func importAudio(from url: URL) async throws -> [String: Any] {
         let assetId = UUID().uuidString
         let ext = url.pathExtension.isEmpty ? "m4a" : url.pathExtension
-        let custodyURL: URL
-        do {
-            custodyURL = try MediaSandbox.copyIntoMediaCustody(
-                sourceURL: url,
-                assetId: assetId,
-                fileExtension: ext
-            )
-        } catch {
-            print("[kneecap-audio-import] copy failed for \(url.lastPathComponent): \(error)")
-            return nil
-        }
+        let custodyURL = try MediaSandbox.copyIntoMediaCustody(
+            sourceURL: url,
+            assetId: assetId,
+            fileExtension: ext
+        )
         let attrs = try? FileManager.default.attributesOfItem(atPath: custodyURL.path)
         let sizeBytes = (attrs?[.size] as? Int) ?? 0
         var durationMicros: Int64 = 0

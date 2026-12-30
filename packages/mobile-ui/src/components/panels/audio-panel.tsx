@@ -41,9 +41,16 @@ export function AudioPanel({ editor, onClose, onInserted }: AudioPanelProps) {
 				onClick={() => {
 					setImporting(true);
 					setImportError(null);
-					importAndPlaceAudio({ editor })
+					let hasFault = false;
+					importAndPlaceAudio({
+						editor,
+						onFault: (text) => {
+							hasFault = true;
+							setImportError(shownError(text));
+						},
+					})
 						.then((count) => {
-							if (count > 0) onClose();
+							if (count > 0 && !hasFault) onClose();
 						})
 						.catch((error: unknown) =>
 							setImportError(shownError(error)),

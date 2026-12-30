@@ -147,6 +147,7 @@ interface RawProxyProgress {
 	proxyHeight?: number;
 	thumbnailUris?: string[];
 	error?: string;
+	reason?: string;
 }
 
 /** What `exportProject`'s native side actually emits — additionally keyed
@@ -574,6 +575,7 @@ export function createCapacitorBridge({
 					proxyHeight: event.proxyHeight,
 					thumbnailUris: event.thumbnailUris?.map(toPlaybackUri),
 					error: event.error,
+					reason: event.reason,
 				};
 			}
 		},

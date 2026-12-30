@@ -51,6 +51,8 @@ export interface PickProgress {
 	 *  emits stage markers (0 then 1). */
 	fraction: number;
 	error?: string;
+	/** Why it failed — see `ProxyProgress.reason`. */
+	reason?: string;
 }
 
 /** One audible clip in the native preview-audio schedule. `path` is a RAW
@@ -132,6 +134,9 @@ export interface ProxyProgress {
 	 * `ProxyProgress` before M4 had a thumbnail-strip design to fold in. */
 	thumbnailUris?: string[];
 	error?: string;
+	/** Why it failed, when the native side knows: "space" | "cloud" | "format" | "stopped"
+	 *  (the words: editor-core `media/import-fault.ts`). */
+	reason?: string;
 }
 
 export type ExportStage =

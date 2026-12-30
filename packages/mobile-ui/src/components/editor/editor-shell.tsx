@@ -314,6 +314,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 		importer: (args: {
 			editor: EditorCore;
 			onProgress: (p: NativeImportProgress) => void;
+			onFault: (text: string) => void;
 		}) => Promise<number>,
 	) => {
 		if (importProgress) return; // one import at a time
@@ -339,6 +340,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 							: `Importing ${p.fileName}…`;
 				setImportProgress({ percent: Math.round(overall), label });
 			},
+			onFault: reportChromeError,
 		})
 			.catch(reportChromeError)
 			.finally(() => setImportProgress(null));

@@ -40,20 +40,28 @@ public struct ProxyResult: Equatable {
 	public var height: Int
 }
 
-public enum ProxyTranscodeError: Error, CustomStringConvertible {
+public enum ProxyTranscodeError: Error, CustomStringConvertible, CustomNSError {
 	case noVideoTrack
 	case readerSetupFailed(String)
 	case writerSetupFailed(String)
-	case readerFailed(String)
-	case writerFailed(String)
+	case readerFailed(Error?)
+	case writerFailed(Error?)
+
+	/// The error of AVFoundation stays inside, so `ImportFault` can tell a full phone from a bad file.
+	public var errorUserInfo: [String: Any] {
+		switch self {
+		case .readerFailed(let e?), .writerFailed(let e?): return [NSUnderlyingErrorKey: e]
+		default: return [:]
+		}
+	}
 
 	public var description: String {
 		switch self {
 		case .noVideoTrack: return "source has no video track"
 		case .readerSetupFailed(let m): return "reader setup failed: \(m)"
 		case .writerSetupFailed(let m): return "writer setup failed: \(m)"
-		case .readerFailed(let m): return "reader failed: \(m)"
-		case .writerFailed(let m): return "writer failed: \(m)"
+		case .readerFailed(let e): return "reader failed: \(e?.localizedDescription ?? "unknown")"
+		case .writerFailed(let e): return "writer failed: \(e?.localizedDescription ?? "unknown")"
 		}
 	}
 }
@@ -244,10 +252,10 @@ public enum ProxyTranscoder {
 		}
 
 		guard reader.startReading() else {
-			throw ProxyTranscodeError.readerFailed(reader.error?.localizedDescription ?? "unknown")
+			throw ProxyTranscodeError.readerFailed(reader.error)
 		}
 		guard writer.startWriting() else {
-			throw ProxyTranscodeError.writerFailed(writer.error?.localizedDescription ?? "unknown")
+			throw ProxyTranscodeError.writerFailed(writer.error)
 		}
 		writer.startSession(atSourceTime: .zero)
 
@@ -292,9 +300,7 @@ public enum ProxyTranscoder {
 
 		await writer.finishWriting()
 		if writer.status != .completed {
-			throw ProxyTranscodeError.writerFailed(
-				writer.error?.localizedDescription ?? "writer ended in status \(writer.status.rawValue)"
-			)
+			throw ProxyTranscodeError.writerFailed(writer.error)
 		}
 
 		onProgress?(1.0)
@@ -347,14 +353,14 @@ public enum ProxyTranscoder {
 					if reader.status != .reading {
 						writerInput.markAsFinished()
 						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error?.localizedDescription ?? "unknown")
+							? ProxyTranscodeError.readerFailed(reader.error)
 							: nil)
 						return
 					}
 					guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
 						writerInput.markAsFinished()
 						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error?.localizedDescription ?? "unknown")
+							? ProxyTranscodeError.readerFailed(reader.error)
 							: nil)
 						return
 					}
@@ -398,7 +404,7 @@ public enum ProxyTranscoder {
 					if reader.status != .reading {
 						writerInput.markAsFinished()
 						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error?.localizedDescription ?? "unknown")
+							? ProxyTranscodeError.readerFailed(reader.error)
 							: nil)
 						return
 					}

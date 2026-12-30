@@ -823,9 +823,12 @@ const IMAGE_DEFAULT_DURATION_SEC = 3;
 export async function importAndPlaceMedia({
 	editor,
 	onProgress,
+	onFault,
 }: {
 	editor: EditorCore;
 	onProgress?: NativeImportProgressHandler;
+	/** Shows why something of the pick did not come in. */
+	onFault: (text: string) => void;
 }): Promise<number> {
 	const bridge = await getNativeBridge();
 	const projectId = editor.project.getActive().metadata.id;
@@ -836,6 +839,7 @@ export async function importAndPlaceMedia({
 		kinds: ["video", "image"],
 		allowMultiple: true,
 		onProgress,
+		onFault,
 	});
 	// Files picked together go one after the other. With one start time for all of them, only the
 	// first got a place on the main track: each other film became a full-size layer on top, and the
@@ -877,9 +881,12 @@ export async function importAndPlaceMedia({
 export async function importAndPlaceOverlay({
 	editor,
 	onProgress,
+	onFault,
 }: {
 	editor: EditorCore;
 	onProgress?: NativeImportProgressHandler;
+	/** Shows why something of the pick did not come in. */
+	onFault: (text: string) => void;
 }): Promise<number> {
 	const bridge = await getNativeBridge();
 	const projectId = editor.project.getActive().metadata.id;
@@ -890,6 +897,7 @@ export async function importAndPlaceOverlay({
 		kinds: ["video", "image"],
 		allowMultiple: true,
 		onProgress,
+		onFault,
 	});
 	for (const asset of imported) {
 		const startTime = editor.playback.getCurrentTime();
@@ -942,9 +950,12 @@ export async function importAndPlaceOverlay({
 export async function importAndPlaceAudio({
 	editor,
 	onProgress,
+	onFault,
 }: {
 	editor: EditorCore;
 	onProgress?: NativeImportProgressHandler;
+	/** Shows why something of the pick did not come in. */
+	onFault: (text: string) => void;
 }): Promise<number> {
 	const bridge = await getNativeBridge();
 	const projectId = editor.project.getActive().metadata.id;
@@ -955,6 +966,7 @@ export async function importAndPlaceAudio({
 		kinds: ["audio"],
 		allowMultiple: true,
 		onProgress,
+		onFault,
 	});
 	for (const asset of imported) {
 		const create = buildElementFromMedia({
