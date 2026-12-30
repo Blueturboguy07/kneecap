@@ -8,6 +8,13 @@ import {
 	ZERO_MEDIA_TIME,
 } from "@/wasm";
 
+/**
+ * How far the clock is ahead of the screen refresh. With 0, a film of 30 (25,
+ * 24) frames per second on a 60 Hz screen changes its picture exactly at a
+ * refresh, and the smallest delay moves the change to the next one.
+ */
+const CLOCK_LEAD_MS = 2;
+
 export class PlaybackManager {
 	private isPlaying = false;
 	private currentTime: MediaTime = ZERO_MEDIA_TIME;
@@ -19,7 +26,9 @@ export class PlaybackManager {
 	private updateListeners = new Set<(time: MediaTime) => void>();
 	private seekListeners = new Set<(time: MediaTime) => void>();
 	private playbackTimer: number | null = null;
-	private playbackStartWallTime = 0;
+	/** The screen refresh (`requestAnimationFrame` time) that started the clock.
+	 *  Null from Play or a seek until the first refresh. */
+	private playbackStartRefreshTime: number | null = null;
 	private playbackStartTime: MediaTime = ZERO_MEDIA_TIME;
 	private timelineScopeBound = false;
 
@@ -71,7 +80,7 @@ export class PlaybackManager {
 	seek({ time }: { time: MediaTime }): void {
 		this.currentTime = this.clampTimeToTimeline(time);
 		if (this.isPlaying) {
-			this.playbackStartWallTime = performance.now();
+			this.playbackStartRefreshTime = null;
 			this.playbackStartTime = this.currentTime;
 		}
 		this.notify();
@@ -198,7 +207,7 @@ export class PlaybackManager {
 			cancelAnimationFrame(this.playbackTimer);
 		}
 
-		this.playbackStartWallTime = performance.now();
+		this.playbackStartRefreshTime = null;
 		this.playbackStartTime = this.currentTime;
 		this.updateTime();
 	}
@@ -210,12 +219,24 @@ export class PlaybackManager {
 		}
 	}
 
-	private updateTime = (): void => {
+	/**
+	 * The clock counts screen refreshes: it starts with the first one after
+	 * Play and uses the time of the refresh, not the time of this call. Before,
+	 * it started with the tap. A tap in the middle of two refreshes put each
+	 * step on the border of two film frames, and a 60 fps film lost up to one
+	 * frame in five.
+	 */
+	private updateTime = (refreshTime?: number): void => {
 		if (!this.isPlaying) return;
 
 		const fps = this.editor.project.getActive()?.settings.fps;
+		if (refreshTime !== undefined) {
+			this.playbackStartRefreshTime ??= refreshTime - CLOCK_LEAD_MS;
+		}
 		const elapsedSeconds =
-			(performance.now() - this.playbackStartWallTime) / 1000;
+			refreshTime === undefined || this.playbackStartRefreshTime === null
+				? 0
+				: (refreshTime - this.playbackStartRefreshTime) / 1000;
 		const rawTime = addMediaTime({
 			a: this.playbackStartTime,
 			b: mediaTimeFromSeconds({ seconds: elapsedSeconds }),

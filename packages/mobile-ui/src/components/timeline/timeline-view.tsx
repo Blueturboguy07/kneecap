@@ -193,7 +193,12 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 ) {
 	const { ref: scrollRef, width: viewportWidthPx } = useElementSize<HTMLDivElement>();
 	const [zoom, setZoom] = useState(1);
-	const [currentTimeSec, setCurrentTimeSec] = useState(0);
+	const [scrubTimeSec, setScrubTimeSec] = useState(0);
+	/** The engine clock while the film plays, else null. It is read as it comes in, not
+	 *  copied into the state above: the copy drew the whole timeline two times for each
+	 *  film frame. */
+	const followTimeSec = isPlaying ? (playbackTimeSec ?? null) : null;
+	const currentTimeSec = followTimeSec ?? scrubTimeSec;
 	const [localSelectedClipId, setSelectedClipId] = useState<string | null>(null);
 	const selectedClipId =
 		selectedClipIdProp !== undefined ? selectedClipIdProp : localSelectedClipId;
@@ -263,7 +268,7 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 	// so the same time stays under the fixed centered playhead.
 	useEffect(() => {
 		syncScrollToTime(currentTimeSec);
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally NOT depending on currentTimeSec: user scrubbing (native scroll -> setCurrentTimeSec) must not trigger a re-sync that would fight the scroll it just produced. Only zoom/viewport changes and imperative seek() re-anchor.
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally NOT depending on currentTimeSec: user scrubbing (native scroll -> setScrubTimeSec) must not trigger a re-sync that would fight the scroll it just produced. Only zoom/viewport changes and imperative seek() re-anchor.
 	}, [pixelsPerSecond, viewportWidthPx]);
 
 	// Playback-follow: while the engine clock is running, the strip tracks it
@@ -275,11 +280,18 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 	// back through handleScroll as a seek; a user scrub DURING playback still
 	// wins — it lands a real seek, and the next follow tick continues from
 	// the sought time.
+	const lastFollowTimeRef = useRef<number | null>(null);
 	useEffect(() => {
-		if (!isPlaying || playbackTimeSec == null) return;
-		setCurrentTimeSec(playbackTimeSec);
-		syncScrollToTime(playbackTimeSec);
-	}, [isPlaying, playbackTimeSec, syncScrollToTime]);
+		if (followTimeSec === null) return;
+		lastFollowTimeRef.current = followTimeSec;
+		syncScrollToTime(followTimeSec);
+	}, [followTimeSec, syncScrollToTime]);
+	// The film stopped: the timeline keeps the last time it showed.
+	useEffect(() => {
+		if (isPlaying || lastFollowTimeRef.current === null) return;
+		setScrubTimeSec(lastFollowTimeRef.current);
+		lastFollowTimeRef.current = null;
+	}, [isPlaying]);
 
 	// Blind test round 3, item 8: a selected clip's whole track row comes into view. The
 	// audio track at the bottom was cut by the bottom edge of the timeline, just above the
@@ -311,7 +323,7 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 		() => ({
 			seek: ({ timeSec }) => {
 				const clamped = clampTime({ timeSec, durationSec: project.durationSec });
-				setCurrentTimeSec(clamped);
+				setScrubTimeSec(clamped);
 				syncScrollToTime(clamped);
 				onTimeChange?.({ timeSec: clamped });
 			},
@@ -332,7 +344,7 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 			timeSec: pixelsToTime({ px: node.scrollLeft, pixelsPerSecond }),
 			durationSec: project.durationSec,
 		});
-		setCurrentTimeSec(timeSec);
+		setScrubTimeSec(timeSec);
 		onTimeChange?.({ timeSec });
 	}, [onTimeChange, pixelsPerSecond, project.durationSec, scrollRef]);
 
@@ -371,7 +383,12 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 		[applyZoomFactor],
 	);
 
-	const scrollLeft = scrollRef.current?.scrollLeft ?? 0;
+	// While the film plays, the strip is on its way to `followTimeSec` (the effect above
+	// scrolls it after this draw).
+	const scrollLeft =
+		followTimeSec !== null
+			? Math.max(0, timeToPixels({ timeSec: followTimeSec, pixelsPerSecond }))
+			: (scrollRef.current?.scrollLeft ?? 0);
 	// Content-space -> time requires subtracting the leading gutter (see
 	// `edgePaddingPx` above) — content-x 0 is blank padding, time 0 starts
 	// at content-x `edgePaddingPx`.

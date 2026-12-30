@@ -57,7 +57,10 @@ export function ThumbnailGrid({
 						{/* Plain <img>, deliberately: this package has no Next.js
 						    dependency (it also ships to the plain-Vite apps/mobile
 						    shell), so next/image is not available here. */}
-						{item.imageSrc && <img src={item.imageSrc} alt="" />}
+						{/* lazy: only the tiles on the screen load. The Stickers panel has 254
+						    flags; the first open loaded and drew all of them at the same time.
+						    `loading` stands before `src`, or the load starts at once. */}
+						{item.imageSrc && <img loading="lazy" decoding="async" src={item.imageSrc} alt="" />}
 						{item.needsDownload && (
 							<span className="cc-thumb__badge cc-thumb__badge--download" aria-hidden="true">
 								<ArrowDown size={11} strokeWidth={CC_ICON_STROKE} />

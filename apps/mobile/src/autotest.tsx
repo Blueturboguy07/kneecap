@@ -1860,6 +1860,8 @@ function ciProbeImage(src: string): Promise<CiImageState> {
 /** The state of every tile image: waits for them to finish, then checks each. */
 async function ciCheckImages(images: HTMLImageElement[]): Promise<Record<CiImageState, number> & { first: string }> {
 	const deadline = Date.now() + 20_000;
+	// The tiles load when they come on the screen; this check wants all of them.
+	for (const img of images) img.loading = "eager";
 	while (Date.now() < deadline && images.some((img) => !img.complete)) await ciSleep(200);
 	const states = await Promise.all(
 		images.map((img): Promise<CiImageState> => {

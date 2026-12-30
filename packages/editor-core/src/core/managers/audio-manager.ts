@@ -169,6 +169,18 @@ export class AudioManager {
 	}
 
 	/**
+	 * Makes the audio context before the first play and leaves it stopped. In
+	 * the Android engine (Chrome) the first context of a page holds the page
+	 * for 100 ms and more, and that came in the middle of the first Play tap.
+	 */
+	warmUp(): void {
+		if (this.audioContext) return;
+		const audioContext = this.ensureAudioContext();
+		if (!audioContext || this.editor.playback.getIsPlaying()) return;
+		void audioContext.suspend().catch(() => {});
+	}
+
+	/**
 	 * The canonical iOS WebAudio unlock ritual, to be called SYNCHRONOUSLY
 	 * inside a user-gesture handler (no awaits before it): ensures the
 	 * context exists, kicks resume(), and starts a one-sample silent buffer.
