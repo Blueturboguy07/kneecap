@@ -23,5 +23,8 @@ describe("import from Photos on the iPhone", () => {
 	test('the "+" of the timeline stays on the screen beside a long clip', () => {
 		const css = read("packages/mobile-ui/src/components.css");
 		expect(css.split(".cc-timeline__add-clip {")[1]?.split("}")[0]).toContain("position: sticky");
+		// It comes after the tracks: the square between two clips does not lie on the "+".
+		const view = read("packages/mobile-ui/src/components/timeline/timeline-view.tsx");
+		expect(view.indexOf("cc-timeline__add-clip-lane")).toBeGreaterThan(view.indexOf("<TimelineTrackRow"));
 	});
 });

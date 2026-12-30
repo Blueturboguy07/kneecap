@@ -682,12 +682,18 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 				pixelsPerSecond,
 			})
 		: 0;
-	// The distance of the sticky "+" from the right edge of the screen. It never covers the right trim handle
-	// (12 px to each side of the end) of the last clip: when that handle shows, the "+" is left of it.
-	const lastClipFromRightPx = (viewportWidthPx || 0) - (edgePaddingPx + mainTrackEndPx - scrollLeft);
-	const isLastClipSelected = mainTrack?.clips.at(-1)?.id === selectedClipId && selectedClipId !== null;
-	const addClipRightPx =
-		isLastClipSelected && lastClipFromRightPx > -12 && lastClipFromRightPx < 64 ? lastClipFromRightPx + 14 : 8;
+	// The distance of the sticky "+" from the right edge of the screen. It never covers a trim handle (12 px to each
+	// side of the edge) of the selected clip: when a handle shows there, the "+" is left of it.
+	const selectedMainClip = mainTrack?.clips.find((clip) => clip.id === selectedClipId);
+	const addClipRightPx = (
+		selectedMainClip
+			? [selectedMainClip.startSec + selectedMainClip.durationSec, selectedMainClip.startSec]
+			: []
+	).reduce((rightPx, timeSec) => {
+		const handleRightPx =
+			(viewportWidthPx || 0) - (edgePaddingPx + timeToPixels({ timeSec, pixelsPerSecond }) - scrollLeft);
+		return handleRightPx > rightPx - 20 && handleRightPx < rightPx + 56 ? handleRightPx + 14 : rightPx;
+	}, 8);
 	const openTransitionNeighbors = useMemo(() => {
 		if (!openTransitionAfterClipId || !mainTrack) return null;
 		const index = mainTrack.clips.findIndex((c) => c.id === openTransitionAfterClipId);
@@ -773,26 +779,6 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 							{leadingChips}
 						</div>
 					)}
-					{/* The lane ends after the last clip. The button in it is sticky: with a longer clip it
-					    stays at the right edge of the screen (report 7f9908ca: after the first 3 s photo no
-					    way to add another one was on a 375 px screen). */}
-					{onAddClip && (
-						<div
-							className="cc-timeline__add-clip-lane"
-							style={{ left: edgePaddingPx, width: `calc(${mainTrackEndPx + 8}px + var(--cc-track-height))` }}
-						>
-							<button
-								type="button"
-								className="cc-timeline__add-clip"
-								style={{ right: addClipRightPx }}
-								onPointerDown={(event) => event.stopPropagation()}
-								onClick={onAddClip}
-								aria-label="Add clip"
-							>
-								+
-							</button>
-						</div>
-					)}
 					{(onQuickAddAudio || onQuickAddText) && (
 						<div
 							className="cc-timeline__quick-add"
@@ -874,6 +860,27 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 							}
 						/>
 					))}
+					{/* The lane ends after the last clip. The button in it is sticky: with a longer clip it
+					    stays at the right edge of the screen (report 7f9908ca: after the first 3 s photo no
+					    way to add another one was on a 375 px screen). It comes after the tracks, so it lies above
+					    the squares between the clips. */}
+					{onAddClip && (
+						<div
+							className="cc-timeline__add-clip-lane"
+							style={{ left: edgePaddingPx, width: `calc(${mainTrackEndPx + 8}px + var(--cc-track-height))` }}
+						>
+							<button
+								type="button"
+								className="cc-timeline__add-clip"
+								style={{ right: addClipRightPx }}
+								onPointerDown={(event) => event.stopPropagation()}
+								onClick={onAddClip}
+								aria-label="Add clip"
+							>
+								+
+							</button>
+						</div>
+					)}
 					{showAddAudio && onAddAudio && (
 						<button
 							type="button"
