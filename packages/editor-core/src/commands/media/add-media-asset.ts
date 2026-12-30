@@ -19,16 +19,21 @@ export class AddMediaAssetCommand extends Command {
 	constructor({
 		projectId,
 		asset,
+		onSaveFailed,
 	}: {
 		projectId: string;
 		asset: Omit<MediaAsset, "id">;
+		/** The asset could not be stored: it and its clips are away again. */
+		onSaveFailed?: (error: unknown) => void;
 	}) {
 		super();
+		this.onSaveFailed = onSaveFailed;
 		this.projectId = projectId;
 		this.asset = asset;
 		this.assetId = generateUUID();
 	}
 
+	private onSaveFailed: ((error: unknown) => void) | undefined;
 	private projectId: string;
 	private asset: Omit<MediaAsset, "id">;
 
@@ -86,6 +91,7 @@ export class AddMediaAssetCommand extends Command {
 				}
 
 				this.restoreProjectFpsAfterFailedSave({ editor });
+				this.onSaveFailed?.(error);
 
 				if (storageService.isQuotaExceededError({ error })) {
 					toast.error({

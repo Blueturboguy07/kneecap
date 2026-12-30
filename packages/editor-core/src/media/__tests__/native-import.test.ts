@@ -312,8 +312,24 @@ describe("importMediaFromNative", () => {
 			onFault: (text) => shown.push(text),
 		});
 		expect(result.imported).toHaveLength(1);
-		expect(shown).toHaveLength(1);
 		expect(shown[0]).toStartWith("2 of 3 items were not imported. ");
+	});
+
+	test("a photo that the app cannot store: the person reads it, the clip does not only go away", async () => {
+		const shown: string[] = [];
+		const editor = EditorCore.getInstance();
+		await importMediaFromNative({
+			editor,
+			projectId: "p1",
+			source: fakeSource({ pickMedia: async () => [{ ...makeHandle("photo"), kind: "image" }] }),
+			kinds: ["video", "image"],
+			allowMultiple: true,
+			onFault: (text) => shown.push(text),
+		});
+		await Bun.sleep(5); // `bun test` has no file store, so the save fails
+		expect(editor.media.getAssets()).toHaveLength(0);
+		expect(shown).toHaveLength(1);
+		expect(shown[0]).toStartWith("The photo or video was not imported. ");
 	});
 
 	test("a cancel shows nothing", async () => {

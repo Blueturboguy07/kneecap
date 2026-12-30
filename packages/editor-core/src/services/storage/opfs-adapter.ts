@@ -36,6 +36,10 @@ export class OPFSAdapter implements StorageAdapter<File> {
 	}): Promise<void> {
 		const directory = await this.getDirectory();
 		const fileHandle = await directory.getFileHandle(key, { create: true });
+		// A phone import stores an empty stand-in here (media/native-import.ts), so there is nothing to write.
+		// iOS before 26 has no createWritable: each photo, film and sound went away again right after the
+		// import, with no message (report 7f9908ca, iOS 18.7.8).
+		if (file.size === 0 && (await fileHandle.getFile()).size === 0) return;
 		const writable = await fileHandle.createWritable();
 
 		await writable.write(file);

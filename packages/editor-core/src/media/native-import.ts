@@ -6,6 +6,7 @@ import {
 	relativeMediaPathFromRawPath,
 } from "@/media/native-paths";
 import { importFaultText, type ImportFault } from "@/media/import-fault";
+import { storageService } from "@/services/storage/service";
 import type { MediaAsset, MediaType } from "@/media/types";
 
 /**
@@ -413,7 +414,16 @@ export async function importMediaFromNative({
 			mediaRoot,
 		});
 
-		const command = new AddMediaAssetCommand({ projectId, asset: assetInput });
+		const command = new AddMediaAssetCommand({
+			projectId,
+			asset: assetInput,
+			// The store answers after the clip shows; without a word the clip only went away again.
+			onSaveFailed: (error) => {
+				const isFull = storageService.isQuotaExceededError({ error });
+				faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
+				tellFaults({ total });
+			},
+		});
 		editor.command.execute({ command });
 
 		const createdId = command.getAssetId();
