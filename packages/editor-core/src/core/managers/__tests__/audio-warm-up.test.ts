@@ -7,6 +7,8 @@ import { AudioManager } from "../audio-manager";
 const realWindow = (globalThis as { window?: unknown }).window;
 let made = 0;
 let calls: string[] = [];
+/** The state changes later than the call, as in the new Chrome. */
+let isLate = false;
 
 class FakeContext {
 	state = "running";
@@ -24,7 +26,7 @@ class FakeContext {
 	createBuffer = () => ({});
 	suspend = async () => {
 		calls.push("suspend");
-		this.state = "suspended";
+		if (!isLate) this.state = "suspended";
 	};
 	resume = async () => {
 		calls.push("resume");
@@ -46,6 +48,7 @@ function manager({ isPlaying = false } = {}): AudioManager {
 beforeEach(() => {
 	made = 0;
 	calls = [];
+	isLate = false;
 	Object.assign(globalThis, { window: { AudioContext: FakeContext } });
 });
 afterEach(() => {
@@ -69,4 +72,23 @@ test("the audio context is there and stopped before the first Play tap, and the 
 test("a warm-up that comes after the Play tap does not stop the sound", () => {
 	manager({ isPlaying: true }).warmUp();
 	expect(calls).toEqual([]);
+});
+
+test("a Play tap directly after the warm-up starts the sound, also when the context does not say yet that it stops", () => {
+	isLate = true;
+	const audio = manager();
+	audio.warmUp();
+	audio.unlock();
+	expect(calls).toEqual(["suspend", "resume"]);
+});
+
+test("out of the editor the sound output is free, and the next Play tap takes it again", () => {
+	const audio = manager();
+	audio.rest(); // no film played: there is nothing to stop
+	expect(made).toBe(0);
+	audio.unlock();
+	calls = [];
+	audio.rest();
+	audio.unlock();
+	expect(calls).toEqual(["suspend", "resume"]);
 });

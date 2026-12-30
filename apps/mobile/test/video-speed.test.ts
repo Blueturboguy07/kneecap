@@ -25,3 +25,10 @@ describe("the first Play tap", () => {
 		expect(code("packages/mobile-ui/src/components/editor/editor-shell.tsx")).toContain("editor.audio.warmUp()");
 	});
 });
+
+describe("the editor closes", () => {
+	it("the film and its sound stop, and the sound output is free", () => {
+		const shell = code("packages/mobile-ui/src/components/editor/editor-shell.tsx");
+		expect(shell).toMatch(/\(\) => \(\) => \{\s*editor\.playback\.pause\(\);\s*editor\.audio\.rest\(\);/);
+	});
+});

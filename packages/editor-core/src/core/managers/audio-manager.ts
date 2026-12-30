@@ -177,7 +177,16 @@ export class AudioManager {
 		if (this.audioContext) return;
 		const audioContext = this.ensureAudioContext();
 		if (!audioContext || this.editor.playback.getIsPlaying()) return;
-		void audioContext.suspend().catch(() => {});
+		this.rest();
+	}
+
+	/**
+	 * Gives the sound output of the phone back. A context that runs holds it
+	 * also while nothing plays: Android then says that music plays, and an
+	 * update of the app waits for the end of it. `unlock` starts it again.
+	 */
+	rest(): void {
+		void this.audioContext?.suspend().catch(() => {});
 	}
 
 	/**
@@ -192,7 +201,9 @@ export class AudioManager {
 	unlock(): void {
 		const audioContext = this.ensureAudioContext();
 		if (!audioContext) return;
-		if (audioContext.state === "suspended") {
+		// Not only when the state is "suspended": just after warmUp() or rest() the
+		// state can still say "running", and then the film played with no sound.
+		if (audioContext.state !== "closed") {
 			void audioContext.resume();
 		}
 		try {

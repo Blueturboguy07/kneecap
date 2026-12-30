@@ -357,6 +357,15 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 		return () => clearTimeout(timer);
 	}, [ready, editor]);
 
+	// Out of the editor nothing plays: the film went on with its sound on the Projects page.
+	useEffect(
+		() => () => {
+			editor.playback.pause();
+			editor.audio.rest();
+		},
+		[editor],
+	);
+
 	const [selectedRef, selectedElement] = useSelectedElement();
 	const currentTimeSeconds = useCurrentTimeSeconds();
 	const durationSeconds = useProjectDurationSeconds();
