@@ -8,7 +8,7 @@ use js_sys::Object;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 use crate::gpu::{
-    import_canvas_texture, read_offscreen_canvas_property, read_serde_property, read_u32_property,
+    import_canvas_texture, read_property, read_serde_property, read_u32_property,
     with_gpu_runtime,
 };
 use crate::perf;
@@ -124,13 +124,20 @@ pub fn upload_texture(options: JsValue) -> Result<(), JsValue> {
                 ));
             };
 
-            let texture = import_canvas_texture(
-                &gpu_runtime.context,
-                &source,
-                width,
-                height,
-                "compositor-upload-texture",
-            );
+            let label = "compositor-upload-texture";
+            let texture = match source.dyn_ref::<web_sys::HtmlCanvasElement>() {
+                Some(canvas) => gpu_runtime
+                    .context
+                    .import_html_canvas_texture(canvas, width, height, label),
+                None => {
+                    let canvas = source
+                        .dyn_ref::<wgpu::web_sys::OffscreenCanvas>()
+                        .ok_or_else(|| {
+                            JsValue::from_str("Property 'source' must be a canvas")
+                        })?;
+                    import_canvas_texture(&gpu_runtime.context, canvas, width, height, label)
+                }
+            };
             runtime.compositor.upsert_texture(id, texture);
             Ok(())
         })
@@ -221,7 +228,8 @@ pub fn render_frame(options: JsValue) -> Result<(), JsValue> {
 #[derive(Debug)]
 struct UploadTextureOptions {
     id: String,
-    source: wgpu::web_sys::OffscreenCanvas,
+    /// An HTML canvas (copied by the browser) or an OffscreenCanvas.
+    source: JsValue,
     width: u32,
     height: u32,
 }
@@ -233,7 +241,7 @@ fn parse_upload_texture_options(value: JsValue) -> Result<UploadTextureOptions, 
 
     Ok(UploadTextureOptions {
         id: read_serde_property(&object, "id")?,
-        source: read_offscreen_canvas_property(&object, "source")?,
+        source: read_property(&object, "source")?,
         width: read_u32_property(&object, "width")?,
         height: read_u32_property(&object, "height")?,
     })

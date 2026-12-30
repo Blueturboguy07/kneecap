@@ -501,6 +501,58 @@ impl GpuContext {
         render_pass.draw(0..6, 0..1);
     }
 
+    /// The browser copies the picture from canvas to texture. An HTML canvas works on
+    /// WebGPU and on WebGL; WebGL has no such copy for an OffscreenCanvas, so
+    /// `import_offscreen_canvas_texture` reads its pixels back there. The canvas must
+    /// be `width` x `height`.
+    #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+    pub fn import_html_canvas_texture(
+        &self,
+        canvas: &web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+        label: &'static str,
+    ) -> wgpu::Texture {
+        let texture = self.create_render_texture(width, height, label);
+        self.copy_external_image(
+            wgpu::ExternalImageSource::HTMLCanvasElement(canvas.clone()),
+            &texture,
+            width,
+            height,
+        );
+        texture
+    }
+
+    #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
+    fn copy_external_image(
+        &self,
+        source: wgpu::ExternalImageSource,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) {
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo {
+                source,
+                origin: wgpu::Origin2d::ZERO,
+                flip_y: false,
+            },
+            wgpu::CopyExternalImageDestInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+                color_space: wgpu::PredefinedColorSpace::Srgb,
+                premultiplied_alpha: false,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
     pub fn import_offscreen_canvas_texture(
         &self,
@@ -512,25 +564,11 @@ impl GpuContext {
         let texture = self.create_render_texture(width, height, label);
 
         if self.supports_external_texture_copies {
-            self.queue.copy_external_image_to_texture(
-                &wgpu::CopyExternalImageSourceInfo {
-                    source: wgpu::ExternalImageSource::OffscreenCanvas(canvas.clone()),
-                    origin: wgpu::Origin2d::ZERO,
-                    flip_y: false,
-                },
-                wgpu::CopyExternalImageDestInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                    color_space: wgpu::PredefinedColorSpace::Srgb,
-                    premultiplied_alpha: false,
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
+            self.copy_external_image(
+                wgpu::ExternalImageSource::OffscreenCanvas(canvas.clone()),
+                &texture,
+                width,
+                height,
             );
         } else {
             let ctx: web_sys::OffscreenCanvasRenderingContext2d = canvas
