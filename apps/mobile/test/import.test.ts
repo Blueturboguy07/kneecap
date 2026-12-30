@@ -19,4 +19,9 @@ describe("import from Photos on the iPhone", () => {
 		expect(read("packages/mobile-ui/src/components/editor/editor-shell.tsx")).toContain("onFault: reportChromeError");
 		expect(read("packages/mobile-ui/src/components/panels/audio-panel.tsx")).toContain("setImportError(shownError(text))");
 	});
+
+	test('the "+" of the timeline stays on the screen beside a long clip', () => {
+		const css = read("packages/mobile-ui/src/components.css");
+		expect(css.split(".cc-timeline__add-clip {")[1]?.split("}")[0]).toContain("position: sticky");
+	});
 });

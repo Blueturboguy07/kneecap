@@ -1003,9 +1003,17 @@
 	padding: 1px 5px;
 	border-radius: 5px;
 }
-.cc-timeline__add-clip {
+.cc-timeline__add-clip-lane {
 	position: absolute;
 	top: calc(var(--cc-ruler-height) + 6px);
+	display: flex;
+	justify-content: flex-end;
+	z-index: 3;
+	pointer-events: none;
+}
+.cc-timeline__add-clip {
+	position: sticky; /* `right`: timeline-view.tsx */
+	pointer-events: auto;
 	height: var(--cc-track-height);
 	width: var(--cc-track-height);
 	background: #ffffff;
@@ -1018,7 +1026,6 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	z-index: 3;
 }
 .cc-timeline__quick-add {
 	position: absolute;
