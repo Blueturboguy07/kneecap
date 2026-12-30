@@ -37,6 +37,7 @@ import { CrashBoundary } from "./crash-screen";
 import { SettingsScreen } from "./settings-screen";
 import { BugButton } from "../publik/bug-button";
 import { phone } from "../publik/report";
+import { UpdateCard, useUpdateFree } from "../publik/update";
 
 const NOOP_BOOTSTRAP = async () => {};
 
@@ -190,6 +191,8 @@ function HomeScreen({
 	const quiet = useRef(false);
 	quiet.current = listLoaded && !busy;
 	useEffect(() => PublikReport.step({ ready: () => phone.firstRunOver && quiet.current }), []);
+	// Android: an update may close the app here. The editor, the end of a project and Settings are not free.
+	useUpdateFree(quiet.current);
 
 	/** Runs an engine task with the busy/error plumbing. `open` decides
 	 *  whether the editor is entered afterwards: creating/loading a project
@@ -244,10 +247,13 @@ function HomeScreen({
 				</div>
 			</header>
 			{error && <p className="kc-home__error">{error}</p>}
+			<UpdateCard />
 			{projects.length === 0 && !listLoaded ? (
 				<div className="kc-home__loading" role="progressbar" aria-label="Loading projects" />
 			) : projects.length === 0 ? (
-				<p className="kc-home__empty">No projects yet — tap “New project” to start editing.</p>
+				<p className="kc-home__empty">
+					No projects yet — tap “+ New<span className="kc-home__new-more"> project</span>” to start editing.
+				</p>
 			) : (
 				<ul className="kc-home__grid">
 					{projects.map((p) => (

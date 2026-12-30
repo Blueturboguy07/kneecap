@@ -32,6 +32,7 @@ import { getPublikHost } from "@kneecap/native-bridge/publik-host";
 import { useEffect, useRef, useState } from "react";
 import { LicensesScreen } from "./licenses-screen";
 import { BugButton } from "../publik/bug-button";
+import { useUpdateSettings } from "../publik/update";
 import { showGateAfterSignOut } from "../publik/gate-ui";
 import {
 	APP_VERSION,
@@ -67,6 +68,7 @@ function backInFront(): Promise<void> {
 }
 
 export function SettingsScreen({ onBack }: { onBack: () => void }) {
+	const updates = useUpdateSettings("the page with your projects");
 	const [status, setStatus] = useState<PublikStatus>(getStatus);
 	const [usage, setUsage] = useState<{ on: boolean; locked: boolean } | null>(null);
 	const [note, setNote] = useState<string | null>(null);
@@ -247,6 +249,29 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
 						open. It sends no videos, photos or project data.
 					</p>
 				</section>
+				{updates.offered ? (
+					<section className="kc-settings__section" aria-labelledby="kc-settings-updates">
+						<h2 id="kc-settings-updates">Updates</h2>
+						<div className="kc-settings__group">
+							<button type="button" className="kc-settings__row" onClick={updates.check}>
+								Check for updates
+							</button>
+							<label className="kc-settings__row kc-settings__row--switch">
+								<span>Update automatically</span>
+								<input
+									type="checkbox"
+									role="switch"
+									checked={updates.automatic}
+									onChange={(event) => updates.setAutomatic(event.target.checked)}
+								/>
+							</label>
+						</div>
+						<p className="kc-settings__hint" role="status">
+							{updates.line}
+						</p>
+						<p className="kc-settings__hint">{updates.automaticDetail}</p>
+					</section>
+				) : null}
 				<section className="kc-settings__section" aria-labelledby="kc-settings-about">
 					<h2 id="kc-settings-about">About</h2>
 					<div className="kc-settings__group">
