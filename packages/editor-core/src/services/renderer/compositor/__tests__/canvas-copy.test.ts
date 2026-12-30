@@ -7,9 +7,13 @@ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebK
 
 type Rect = { colour: number[]; x: number; y: number; size: number };
 
-/** A phone whose WebGL copies a canvas right, or gives black. */
+/** The Android web view draws a canvas of this size and more with the graphics card (Chromium, html_canvas_element.cc). */
+const GRAPHICS_CARD_PX = 128 * 129;
+
+/** A phone whose WebGL copies a canvas right, or gives black for a canvas that is on the graphics card. */
 function phone({ userAgent, copiesBlack = false }: { userAgent: string; copiesBlack?: boolean }) {
 	const rects: Rect[] = [];
+	let isBlack = false;
 	const context2d = {
 		fillStyle: "",
 		// eslint-disable-next-line opencut/prefer-object-params -- the browser gives this shape
@@ -22,10 +26,15 @@ function phone({ userAgent, copiesBlack = false }: { userAgent: string; copiesBl
 			NO_ERROR: 0,
 			getError: () => 0,
 			getExtension: () => null,
+			texSubImage2D: (...args: unknown[]) => {
+				// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the last argument is the picture
+				const { width, height } = args.at(-1) as { width: number; height: number };
+				isBlack = copiesBlack && width * height >= GRAPHICS_CARD_PX;
+			},
 			// eslint-disable-next-line opencut/prefer-object-params -- the browser gives this shape
 			readPixels(x: number, y: number, _w: number, _h: number, _f: number, _t: number, pixel: Uint8Array) {
 				const rect = rects.find((r) => x >= r.x && x < r.x + r.size && y >= r.y && y < r.y + r.size);
-				pixel.set([...(copiesBlack ? [0, 0, 0] : (rect?.colour ?? [])), 255]);
+				pixel.set([...(isBlack ? [0, 0, 0] : (rect?.colour ?? [])), 255]);
 			},
 		} as Record<string, unknown>,
 		{ get: (target, name: string) => target[name] ?? (() => ({})) },

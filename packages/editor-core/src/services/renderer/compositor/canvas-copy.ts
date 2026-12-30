@@ -8,7 +8,7 @@ let answer: boolean | null = null;
  * - Chrome (Android): 0.8 ms and not 2.1 ms for a 540x960 frame, equal pixels.
  * - WebKit (iPhone): no. Its copy from a canvas is slower than the old way
  *   (4 ms and 3 ms), with equal pixels.
- * - WebGL drivers of phones are not all good: on WebGL a small picture goes
+ * - WebGL drivers of phones are not all good: on WebGL a test picture goes
  *   the same way first and must come back with the same colours.
  */
 export function isCanvasCopyGood({ compositorCanvas }: { compositorCanvas: HTMLCanvasElement }): boolean {
@@ -32,7 +32,9 @@ const COLOURS = [
 	[40, 70, 250],
 	[255, 255, 255],
 ] as const;
-const QUARTER_PX = 8;
+/** The Android web view draws a canvas under 128x129 pixels without the graphics
+ *  card. A smaller test picture would not go the way of a film frame. */
+const QUARTER_PX = 128;
 
 function copiesColoursOnWebGl(): boolean {
 	try {
