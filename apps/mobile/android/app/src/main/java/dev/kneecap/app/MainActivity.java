@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeBridgePlugin.class);
         // Sign in with publik — see PublikGatePlugin.kt.
         registerPlugin(PublikGatePlugin.class);
+        registerPlugin(UpdatePlugin.class);
         // kneecap M1 spike ONLY — see SpikeDiagnosticsPlugin.java's header.
         registerDebugPlugin(DEBUG_SPIKE_PLUGIN);
         super.onCreate(savedInstanceState);

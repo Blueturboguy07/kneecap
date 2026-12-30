@@ -12,6 +12,7 @@ import {
 	isRenderPerfEnabled,
 	recordWasmFrameProfile,
 } from "@/diagnostics/render-perf";
+import { isCanvasCopyGood } from "./canvas-copy";
 import type {
 	ExternalTextureDescriptor,
 	FrameDescriptor,
@@ -97,6 +98,22 @@ class WasmCompositor {
 		}
 	}
 
+	/**
+	 * True for a film frame that the browser can copy from its canvas to the
+	 * graphics card. The other way draws the frame into a second canvas, and
+	 * on WebGL it also reads all its pixels back into memory.
+	 */
+	private canCopyDirectly({ source, version, width, height }: ExternalTextureDescriptor): boolean {
+		return (
+			version !== undefined && // a film frame: no see-through pixels
+			typeof HTMLCanvasElement !== "undefined" &&
+			source instanceof HTMLCanvasElement &&
+			source.width === width &&
+			source.height === height &&
+			isCanvasCopyGood({ compositorCanvas: this.getCanvas() })
+		);
+	}
+
 	private syncExternalTexture(texture: ExternalTextureDescriptor) {
 		const previous = this.cache.get(texture.id);
 		if (
@@ -117,12 +134,14 @@ class WasmCompositor {
 		});
 		uploadTexture({
 			id: texture.id,
-			source: ensureOffscreenCanvas({
-				source: texture.source,
-				width: texture.width,
-				height: texture.height,
-				label: `texture upload ${texture.id}`,
-			}),
+			source: this.canCopyDirectly(texture)
+				? texture.source
+				: ensureOffscreenCanvas({
+						source: texture.source,
+						width: texture.width,
+						height: texture.height,
+						label: `texture upload ${texture.id}`,
+					}),
 			width: texture.width,
 			height: texture.height,
 		});

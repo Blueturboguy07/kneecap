@@ -171,6 +171,9 @@ function formatKeyframeTime(time: MediaTime): string {
 	return `${mediaTimeToSeconds({ time }).toFixed(2)}s`;
 }
 
+/** The editor is on the screen and quiet by then. */
+const AUDIO_WARM_UP_DELAY_MS = 600;
+
 const VISUAL_ONLY_SHEETS = new Set<SheetId>(["effects", "filters", "adjust"]);
 
 function formatTimecode(seconds: number): string {
@@ -345,6 +348,23 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 		(bootstrap ?? bootstrapDemoProject)().then(() => setReady(true));
 		// eslint-disable-next-line react-hooks/exhaustive-deps -- `bootstrap`/`bootstrapDemoProject` are meant to run exactly once per mount (the demo bootstrap is itself idempotent via its own module-level cache — see demo-project.ts — and re-running a real caller's bootstrap on every render would be wrong, not just wasteful); depending on `bootstrap` would re-run this whenever a caller passes a fresh closure identity, which apps/mobile's own memoized `NOOP_BOOTSTRAP` avoids but nothing enforces.
 	}, []);
+
+	// The audio context for the first play is made here, after the editor shows
+	// (AudioManager.warmUp). Not on the iPhone: there it takes 8 ms, not 100.
+	useEffect(() => {
+		if (!ready || !/Chrome\//.test(navigator.userAgent)) return;
+		const timer = setTimeout(() => editor.audio.warmUp(), AUDIO_WARM_UP_DELAY_MS);
+		return () => clearTimeout(timer);
+	}, [ready, editor]);
+
+	// Out of the editor nothing plays: the film went on with its sound on the Projects page.
+	useEffect(
+		() => () => {
+			editor.playback.pause();
+			editor.audio.rest();
+		},
+		[editor],
+	);
 
 	const [selectedRef, selectedElement] = useSelectedElement();
 	const currentTimeSeconds = useCurrentTimeSeconds();

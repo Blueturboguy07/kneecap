@@ -454,7 +454,7 @@ describe("item 9: the Effects Blur tile shows a real preview image", () => {
 		expect(panel).toContain('import { effectPreviewImage } from "../../editor/effect-previews";');
 		expect(panel).toMatch(/items=\{catalog\.map\(\(def\) => \(\{\s*id: def\.type,\s*label: def\.name,\s*imageSrc: effectPreviewImage\(\{ effectType: def\.type \}\),\s*\}\)\)\}/);
 		expect(code("packages/editor-core/src/effects/definitions/blur.ts")).toMatch(/type: "blur",\s*name: "Blur",/);
-		expect(code("packages/mobile-ui/src/components/thumbnail-grid.tsx")).toContain('{item.imageSrc && <img src={item.imageSrc} alt="" />}');
+		expect(code("packages/mobile-ui/src/components/thumbnail-grid.tsx")).toContain('src={item.imageSrc} alt="" />}');
 		expect(raw("apps/mobile/index.html")).toMatch(/img-src 'self' data:/);
 	});
 });

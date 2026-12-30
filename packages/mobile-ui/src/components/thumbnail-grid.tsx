@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ArrowDown } from "lucide-react";
 import { CC_ICON_STROKE } from "../tokens";
 import { cn } from "../lib/cn";
@@ -25,6 +26,21 @@ interface ThumbnailGridProps {
 }
 
 /**
+ * Loads the pictures below the screen after the first ones, a few at a time, so
+ * that the app does not stop. `lazy` alone loads a picture only when its tile is
+ * on the screen already: the grid scrolls inside the sheet, and there many web
+ * views load nothing ahead. After a fast scroll the tiles stood grey.
+ */
+export function loadTheRest(grid: Pick<ParentNode, "querySelectorAll">): () => void {
+	const waiting = [...grid.querySelectorAll<HTMLImageElement>('img[loading="lazy"]')];
+	const timer = setInterval(() => {
+		for (const picture of waiting.splice(0, 8)) picture.loading = "eager";
+		if (waiting.length === 0) clearInterval(timer);
+	}, 50);
+	return () => clearInterval(timer);
+}
+
+/**
  * Matches iphone_shots/ip_7.jpg (Effects) and ip_1.jpg (Caption styles)
  * exactly: 4-column grid, generously-rounded tiles, top-left download-arrow
  * badge, top-right Pro-gem badge, selected tile gets a light outline ring
@@ -39,8 +55,13 @@ export function ThumbnailGrid({
 	columns = 4,
 	className,
 }: ThumbnailGridProps) {
+	const grid = useRef<HTMLDivElement>(null);
+	const firstId = items[0]?.id;
+	useEffect(() => (grid.current ? loadTheRest(grid.current) : undefined), [items.length, firstId]);
+
 	return (
 		<div
+			ref={grid}
 			className={cn("cc-thumbgrid", className)}
 			style={{ gridTemplateColumns: `repeat(${columns}, 1fr)` }}
 		>
@@ -57,7 +78,10 @@ export function ThumbnailGrid({
 						{/* Plain <img>, deliberately: this package has no Next.js
 						    dependency (it also ships to the plain-Vite apps/mobile
 						    shell), so next/image is not available here. */}
-						{item.imageSrc && <img src={item.imageSrc} alt="" />}
+						{/* lazy: the tiles on the screen load first. The Stickers panel has 254
+						    flags; the first open loaded and drew all of them at the same time.
+						    `loading` stands before `src`, or the load starts at once. */}
+						{item.imageSrc && <img loading="lazy" src={item.imageSrc} alt="" />}
 						{item.needsDownload && (
 							<span className="cc-thumb__badge cc-thumb__badge--download" aria-hidden="true">
 								<ArrowDown size={11} strokeWidth={CC_ICON_STROKE} />

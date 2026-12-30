@@ -169,6 +169,27 @@ export class AudioManager {
 	}
 
 	/**
+	 * Makes the audio context before the first play and leaves it stopped. In
+	 * the Android engine (Chrome) the first context of a page holds the page
+	 * for 100 ms and more, and that came in the middle of the first Play tap.
+	 */
+	warmUp(): void {
+		if (this.audioContext) return;
+		const audioContext = this.ensureAudioContext();
+		if (!audioContext || this.editor.playback.getIsPlaying()) return;
+		this.rest();
+	}
+
+	/**
+	 * Gives the sound output of the phone back. A context that runs holds it
+	 * also while nothing plays: Android then says that music plays, and an
+	 * update of the app waits for the end of it. `unlock` starts it again.
+	 */
+	rest(): void {
+		void this.audioContext?.suspend().catch(() => {});
+	}
+
+	/**
 	 * The canonical iOS WebAudio unlock ritual, to be called SYNCHRONOUSLY
 	 * inside a user-gesture handler (no awaits before it): ensures the
 	 * context exists, kicks resume(), and starts a one-sample silent buffer.
@@ -180,7 +201,9 @@ export class AudioManager {
 	unlock(): void {
 		const audioContext = this.ensureAudioContext();
 		if (!audioContext) return;
-		if (audioContext.state === "suspended") {
+		// Not only when the state is "suspended": just after warmUp() or rest() the
+		// state can still say "running", and then the film played with no sound.
+		if (audioContext.state !== "closed") {
 			void audioContext.resume();
 		}
 		try {
