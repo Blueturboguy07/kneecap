@@ -39,6 +39,7 @@ function manager({ isPlaying = false } = {}): AudioManager {
 		timeline: { subscribe: listen },
 		media: { subscribe: listen },
 	};
+	// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- a stand-in with only what the test needs
 	return new AudioManager(editor as unknown as EditorCore);
 }
 
