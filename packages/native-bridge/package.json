@@ -10,7 +10,8 @@
 		"./web-fallback": "./src/web-fallback.ts",
 		"./capacitor": "./src/capacitor-bridge.ts",
 		"./spike-diagnostics": "./src/spike-diagnostics.ts",
-		"./publik-host": "./src/publik-host.ts"
+		"./publik-host": "./src/publik-host.ts",
+		"./update": "./src/update.ts"
 	},
 	"scripts": {
 		"check-types": "tsc --project tsconfig.json --noEmit",
@@ -21,7 +22,7 @@
 		"@kneecap/editor-core": "workspace:*"
 	},
 	"devDependencies": {
-		"@types/bun": "latest",
+		"@types/bun": "^1.4.2",
 		"typescript": "^5.8.3"
 	}
 }

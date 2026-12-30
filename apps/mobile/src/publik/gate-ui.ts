@@ -12,6 +12,7 @@
 import "./gate.css";
 import { gateScreen, startPublik, type GateAction, type GateScreen, type GateUI } from "./publik";
 import { connectReport, reportUntilClosed, visit } from "./report";
+import { drawUpdateCard, sayFree } from "./update";
 
 /** The sign-in view inside the app: resolves when it closes ("done" at /embed/done, "closed" by the person). */
 export type SignInView = (embedUrl: string) => Promise<"done" | "closed">;
@@ -67,18 +68,23 @@ export function domGateUI(container: HTMLElement, signIn: SignInView, first?: Ga
 					button.textContent = b.label;
 					button.addEventListener("click", () => {
 						for (const other of buttons) other.disabled = true;
+						sayFree(false);
 						resolve(b.action);
 					});
 					return button;
 				});
 				actions.append(...buttons);
 
-				panel.append(title, body, note, actions);
+				const update = document.createElement("div");
+				drawUpdateCard(update);
+				panel.append(update, title, body, note, actions);
 				const bug = document.createElement("div");
 				bug.className = "kc-publik-gate__bug";
 				root.append(bug, panel);
 				if (signal.aborted) return;
 				container.replaceChildren(root);
+				// Android: an update may close the app while this page waits for a tap.
+				sayFree(true);
 				visit("Sign in");
 				if (screen.note) PublikReport.note(screen.note);
 				removeBugButton();
