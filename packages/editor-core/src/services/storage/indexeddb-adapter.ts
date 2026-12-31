@@ -3,25 +3,21 @@ import type { StorageAdapter } from "./types";
 export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 	private dbName: string;
 	private storeName: string;
-	private version: number;
 
 	constructor({
 		dbName,
 		storeName,
-		version = 1,
 	}: {
 		dbName: string;
 		storeName: string;
-		version?: number;
 	}) {
 		this.dbName = dbName;
 		this.storeName = storeName;
-		this.version = version;
 	}
 
-	private async getDB(): Promise<IDBDatabase> {
+	private open(version?: number): Promise<IDBDatabase> {
 		return new Promise((resolve, reject) => {
-			const request = indexedDB.open(this.dbName, this.version);
+			const request = indexedDB.open(this.dbName, version);
 
 			request.onerror = () => reject(request.error);
 			request.onsuccess = () => resolve(request.result);
@@ -33,6 +29,19 @@ export class IndexedDBAdapter<T> implements StorageAdapter<T> {
 				}
 			};
 		});
+	}
+
+	/** On iOS 17 a new database came without its store. Then each call failed, at every start, and no
+	 *  project opened. Such a database is empty: its next version gets the store. */
+	private async getDB(): Promise<IDBDatabase> {
+		let db = await this.open();
+		if (!db.objectStoreNames.contains(this.storeName)) {
+			db.close();
+			db = await this.open(db.version + 1);
+		}
+		// Without this, an open connection stops the next version and the deletion of the database.
+		db.onversionchange = () => db.close();
+		return db;
 	}
 
 	async get(key: string): Promise<T | null> {

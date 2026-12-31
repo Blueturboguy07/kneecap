@@ -66,19 +66,16 @@ class StorageService {
 			projectsDb: "video-editor-projects",
 			mediaDb: "video-editor-media",
 			savedSoundsDb: "video-editor-saved-sounds",
-			version: 1,
 		};
 
 		this.projectsAdapter = new IndexedDBAdapter<SerializedProject>({
 			dbName: this.config.projectsDb,
 			storeName: "projects",
-			version: this.config.version,
 		});
 
 		this.savedSoundsAdapter = new IndexedDBAdapter<SavedSoundsData>({
 			dbName: this.config.savedSoundsDb,
 			storeName: "saved-sounds",
-			version: this.config.version,
 		});
 	}
 
@@ -98,7 +95,6 @@ class StorageService {
 		const mediaMetadataAdapter = new IndexedDBAdapter<MediaAssetData>({
 			dbName: `${this.config.mediaDb}-${projectId}`,
 			storeName: "media-metadata",
-			version: this.config.version,
 		});
 
 		const mediaAssetsAdapter = new OPFSAdapter(`media-files-${projectId}`);

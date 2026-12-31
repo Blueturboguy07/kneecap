@@ -41,7 +41,6 @@ export async function runStorageMigrations({
 	const projectsAdapter = new IndexedDBAdapter<ProjectRecord>({
 		dbName: "video-editor-projects",
 		storeName: "projects",
-		version: 1,
 	});
 
 	const projects = await projectsAdapter.getAll();
