@@ -148,14 +148,14 @@ describe("1.0.11: Android keeps the old sign-in page (no sheet)", () => {
 	});
 });
 
-describe("1.0.18: one version everywhere", () => {
-	it("iOS, Android and the publik gate say 1.0.18, build 19", () => {
+describe("1.0.19: one version everywhere", () => {
+	it("iOS, Android and the publik gate say 1.0.19, build 20", () => {
 		const pbx = raw("apps/mobile/ios/App/App.xcodeproj/project.pbxproj");
-		expect([...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1])).toEqual(["1.0.18", "1.0.18"]);
-		expect([...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1])).toEqual(["19", "19"]);
+		expect([...pbx.matchAll(/MARKETING_VERSION = ([0-9.]+);/g)].map((m) => m[1])).toEqual(["1.0.19", "1.0.19"]);
+		expect([...pbx.matchAll(/CURRENT_PROJECT_VERSION = (\d+);/g)].map((m) => m[1])).toEqual(["20", "20"]);
 		const gradle = raw("apps/mobile/android/app/build.gradle");
-		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("19");
-		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe("1.0.18");
-		expect(raw("apps/mobile/src/publik/publik.ts")).toContain('export const APP_VERSION = "1.0.18";');
+		expect(/versionCode (\d+)/.exec(gradle)?.[1]).toBe("20");
+		expect(/versionName "([^"]+)"/.exec(gradle)?.[1]).toBe("1.0.19");
+		expect(raw("apps/mobile/src/publik/publik.ts")).toContain('export const APP_VERSION = "1.0.19";');
 	});
 });
