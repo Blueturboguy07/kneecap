@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { EditorCore, type TProject } from "@kneecap/editor-core";
+import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline";
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
 import { getNativeBridge, type NativeBridge } from "@kneecap/native-bridge";
 import { storageService } from "../../../editor-core/src/services/storage/service";
-import { importAndPlaceMedia, insertTextElement, setMainTrackTransition } from "./actions";
+import { importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
 
 const SECOND = 120_000;
 let bridge: NativeBridge;
@@ -84,10 +85,10 @@ async function pickFilms({ lengths, lost }: { lengths: number[]; lost?: number }
 	return mainRow();
 }
 
-/** The main row as [start, length] in seconds. A photo or film on top of it is a fault. */
+/** The main row as [start, length] in seconds. A photo or film on top of it is a fault (but the track of putBeside is not). */
 function mainRow() {
 	const { main, overlay } = EditorCore.getInstance().scenes.getActiveScene().tracks;
-	expect(overlay.filter((track) => track.type === "video")).toHaveLength(0);
+	expect(overlay.filter((track) => track.type === "video" && track.id !== "video")).toHaveLength(0);
 	return main.elements.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND]);
 }
 
@@ -142,26 +143,137 @@ test("transitions make the project shorter: at its end the film still goes to th
 	expect((await pickFilms({ lengths: [5] })).at(-1)).toEqual([8, 5]);
 });
 
-test("a text stays at its time, and one Undo takes the whole import back", async () => {
+/** Puts other tracks beside the main row: each element is [name, start, length] in seconds. */
+function putBeside({ tracks }: { tracks: Partial<Record<"text" | "caption" | "video" | "audio", [string, number, number][]>> }) {
 	const editor = EditorCore.getInstance();
-	await pickFilms({ lengths: [2, 3] });
-	putLineAt(2);
-	insertTextElement({ editor, content: "Hello" });
+	const elements = (list: [string, number, number][] = []) =>
+		list.map(([name, start, length]) => ({
+			id: name,
+			name,
+			startTime: mediaTimeFromSeconds({ seconds: start }),
+			duration: mediaTimeFromSeconds({ seconds: length }),
+			trimStart: ZERO_MEDIA_TIME,
+			trimEnd: ZERO_MEDIA_TIME,
+			params: { content: name },
+		}));
+	const { main } = editor.scenes.getActiveScene().tracks;
+	editor.timeline.updateTracks({
+		main,
+		overlay: [
+			{ id: "text", name: "", type: "text", hidden: false, elements: elements(tracks.text).map((e) => ({ ...e, type: "text" })) },
+			{ id: "caption", name: "", type: "caption", hidden: true, elements: elements(tracks.caption).map((e) => ({ ...e, type: "caption", words: [] })) },
+			{ id: "video", name: "", type: "video", hidden: false, muted: false, elements: elements(tracks.video).map((e) => ({ ...e, type: "video", mediaId: "layer" })) },
+		],
+		audio: [
+			{ id: "audio", name: "", type: "audio", muted: false, elements: elements(tracks.audio).map((e) => ({ ...e, type: "audio", sourceType: "upload", mediaId: "sound" })) },
+		],
+	});
+}
+
+/** The starts in seconds of what is beside the main row. */
+function beside(tracks: SceneTracks | null = EditorCore.getInstance().scenes.getActiveScene().tracks) {
+	const elements = [...(tracks?.overlay ?? []), ...(tracks?.audio ?? [])].flatMap((track): TimelineElement[] => track.elements);
+	return Object.fromEntries(elements.map((e) => [e.name, Math.round((Number(e.startTime) / SECOND) * 1000) / 1000]));
+}
+
+// Up to 1.0.20 only the clips moved: the captions of the later clips lay on the new clip.
+test("what starts on the later clips moves with them; what starts before the cut stays; one Undo and one Redo", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [2, 3, 4] });
+	putBeside({
+		tracks: {
+			text: [["one frame before the cut", 5 - 1 / 30, 1 / 30], ["at the cut", 5, 1], ["after the film", 12, 1]],
+			caption: [["early words", 1, 1], ["late words", 5.5, 1]],
+			video: [["layer over the cut", 4, 3], ["layer", 7.5, 1]],
+			audio: [["song", 0, 9], ["late sound", 6.25, 1]],
+		},
+	});
 	const before = editor.scenes.getActiveScene().tracks;
-	expect(await pickFilms({ lengths: [6, 7] })).toEqual([[0, 2], [2, 6], [8, 7], [15, 3]]);
-	expect(editor.scenes.getActiveScene().tracks.overlay).toEqual(before.overlay);
+	putLineAt(5);
+	expect((await pickFilms({ lengths: [6, 7] })).map(([start]) => start)).toEqual([0, 2, 5, 11, 18]);
+	const after = {
+		"one frame before the cut": 4.967,
+		"at the cut": 18,
+		"after the film": 25,
+		"early words": 1,
+		"late words": 18.5,
+		"layer over the cut": 4,
+		layer: 20.5,
+		song: 0,
+		"late sound": 19.25,
+	};
+	expect(beside()).toEqual(after);
 	editor.command.undo();
 	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
-	expect(editor.media.getAssets()).toHaveLength(2);
+	expect(editor.media.getAssets()).toHaveLength(3);
 	editor.command.redo();
-	expect(mainRow()).toEqual([[0, 2], [2, 6], [8, 7], [15, 3]]);
-	expect(editor.media.getAssets()).toHaveLength(4);
+	expect(beside()).toEqual(after);
+	expect(editor.media.getAssets()).toHaveLength(5);
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
+});
+
+test("a text on the film stays on it when no clip comes later", async () => {
+	insertTextElement({ editor: EditorCore.getInstance(), content: "Start with text" });
+	await pickFilms({ lengths: [2] });
+	putLineAt(5);
+	expect(await pickFilms({ lengths: [3] })).toEqual([[0, 2], [2, 3]]);
+	expect(beside()).toEqual({ Text: 0 });
+});
+
+// A drag puts a text on the frame that is nearest to the cut, and a film of a phone does not end on a frame.
+test("a text that a drag put on the cut belongs to the later clip", async () => {
+	await pickFilms({ lengths: [2.345, 3] });
+	putBeside({ tracks: { text: [["title", 70 / 30, 1]] } });
+	putLineAt(2.345);
+	await pickFilms({ lengths: [4] });
+	expect(beside()).toEqual({ title: 6.333 });
+});
+
+test("with transitions a text stays on the same picture of its clip", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5, 6, 7] });
+	const [{ id: afterElementId }] = editor.scenes.getActiveScene().tracks.main.elements;
+	setMainTrackTransition({ editor, afterElementId, kind: "fade", durationSec: 1, applyToAll: true });
+	putBeside({ tracks: { text: [["on the second clip", 5, 1], ["on the last clip", 21, 1]] } });
+	/** How long after the start of its clip the text shows, in the film that the person sees. */
+	const onClip = () => {
+		const shown = editor.timeline.getRenderTracks();
+		const start = (seconds: number) => Number(shown?.main.elements.find((clip) => clip.duration === seconds * SECOND)?.startTime) / SECOND;
+		const text = beside(shown);
+		return [text["on the second clip"] - start(5), text["on the last clip"] - start(7)];
+	};
+	expect(onClip()).toEqual([1, 6]);
+	putLineAt(4);
+	await pickFilms({ lengths: [8] });
+	expect(beside()).toEqual({ "on the second clip": 13, "on the last clip": 29 });
+	expect(onClip()).toEqual([1, 6]);
+	// The film is shorter than the row, so this line is in the last clip of the row: the new clip goes to the end.
+	putLineAt(Number(editor.timeline.getTotalDuration()) / SECOND);
+	expect((await pickFilms({ lengths: [9] })).at(-1)).toEqual([30, 9]);
+	expect(beside()).toEqual({ "on the second clip": 13, "on the last clip": 29 });
+	expect(onClip()).toEqual([1, 6]);
+});
+
+// "Speed" leaves a hole in the row, and "+" closes it.
+test("a text stays on its clip when the row had a hole", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
+	setRetime({ editor, ref: { trackId: id, elementId: elements[0].id }, rate: 2, maintainPitch: false });
+	expect(mainRow()).toEqual([[0, 2], [4, 5]]);
+	putBeside({ tracks: { text: [["title", 5, 1]] } });
+	putLineAt(2);
+	expect(await pickFilms({ lengths: [3] })).toEqual([[0, 2], [2, 3], [5, 5]]);
+	expect(beside()).toEqual({ title: 6 });
 });
 
 test("a film that the phone could not store leaves no black hole in the row", async () => {
 	await pickFilms({ lengths: [2, 3] });
+	putBeside({ tracks: { text: [["title", 2.5, 1]] } });
 	putLineAt(2);
 	await pickFilms({ lengths: [6, 7], lost: 6 });
 	await new Promise((resolve) => setTimeout(resolve, 1));
 	expect(mainRow()).toEqual([[0, 2], [2, 7], [9, 3]]);
+	expect(beside()).toEqual({ title: 9.5 });
 });
