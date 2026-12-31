@@ -67,6 +67,10 @@ public class NativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         // promise.
         CAPPluginMethod(name: "pickMedia", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "generateProxy", returnType: CAPPluginReturnPromise),
+        // 1.0.19: the Cancel button of an import, and the removal of files that belong to no project.
+        CAPPluginMethod(name: "cancelImport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listMedia", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeMedia", returnType: CAPPluginReturnPromise),
         // Unlike `generateProxy`, this one is a plain resolve-when-done
         // call — a handful of JPEGs is fast enough that streaming progress
         // isn't worth the complexity (see `ThumbnailStripSpec` in
@@ -100,6 +104,10 @@ public class NativeBridgePlugin: CAPPlugin, CAPBridgedPlugin {
     /// `weak`, so nothing else holds this. See
     /// `NativeBridgePlugin+Media.swift`.
     var activePickerCoordinator: AnyObject?
+
+    /// The Cancel button of the import that runs now: a new one for each `pickMedia` and `generateProxy`.
+    /// Capacitor runs the methods of a plugin one after the other, so no lock is necessary here.
+    var importStop = ImportStop()
 
     /// kneecap M9 — one `EdlExportHandle` per in-flight `exportProject`
     /// call, keyed by the client-generated `exportId`, so a later

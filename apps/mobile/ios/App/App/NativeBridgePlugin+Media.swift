@@ -43,6 +43,8 @@ extension NativeBridgePlugin {
         config.filter = filters.isEmpty ? .any(of: [.videos, .images]) : .any(of: filters)
         config.selectionLimit = allowMultiple ? 0 : 1
 
+        let stop = ImportStop()
+        importStop = stop
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             guard let presenter = self.bridge?.viewController else {
@@ -52,6 +54,7 @@ extension NativeBridgePlugin {
             let picker = PHPickerViewController(configuration: config)
             let coordinator = MediaPickerCoordinator(
                 call: call,
+                stop: stop,
                 emitPickProgress: { [weak self] payload in
                     // The post-pick copy can be an iCloud ORIGINAL DOWNLOAD
                     // (minutes for a large video) — without these events the
@@ -114,6 +117,8 @@ extension NativeBridgePlugin {
         // "proxyProgress" events keyed by `assetId`.
         call.resolve(["accepted": true])
 
+        let stop = ImportStop()
+        importStop = stop
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -125,6 +130,7 @@ extension NativeBridgePlugin {
                     sourceURL: sourceURL,
                     outputURL: proxyURL,
                     spec: spec,
+                    stopped: { stop.isStopped },
                     onProgress: { [weak self] fraction in
                         // `onProgress` fires on the transcoder's own
                         // dispatch queue, not necessarily main — Capacitor's
@@ -164,6 +170,26 @@ extension NativeBridgePlugin {
                     reason: fault["reason"] as? String
                 )
             }
+        }
+    }
+
+    // MARK: - Cancel, and files that belong to no project
+
+    /// The Cancel button on the cover of an import. The pick then answers with no handles, a film with the stage
+    /// "error". The page removes the files of the whole pick after that (`removeMedia`).
+    @objc func cancelImport(_ call: CAPPluginCall) {
+        importStop.stop()
+        call.resolve()
+    }
+
+    @objc func listMedia(_ call: CAPPluginCall) {
+        call.resolve(["ids": MediaSandbox.storedIds()])
+    }
+
+    @objc func removeMedia(_ call: CAPPluginCall) {
+        let ids = call.getArray("ids", String.self) ?? []
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(["bytes": MediaSandbox.remove(assetIds: ids)])
         }
     }
 
@@ -250,6 +276,55 @@ extension NativeBridgePlugin {
     }
 }
 
+/// The Cancel button of one import. The copy out of Photos and the converter ask it.
+final class ImportStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var action: (() -> Void)?
+
+    var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let run = action
+        action = nil
+        lock.unlock()
+        run?()
+    }
+
+    /// What ends the wait of now. It runs at once when Cancel came first.
+    func onStop(_ next: @escaping () -> Void) {
+        lock.lock()
+        let isLate = stopped
+        if !isLate { action = next }
+        lock.unlock()
+        if isLate { next() }
+    }
+}
+
+/// The one answer to a wait that ends on its own or with Cancel.
+private final class OneAnswer<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) { self.continuation = continuation }
+
+    /// False when there was an answer before.
+    @discardableResult func give(_ value: Value) -> Bool {
+        lock.lock()
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(returning: value)
+        return waiting != nil
+    }
+}
+
 /// Owns one `pickMedia` call's round trip: presentation -> selection ->
 /// per-result copy-into-custody + probe -> resolve. A fresh instance per
 /// call (rather than reusing one delegate across calls) so concurrent
@@ -257,15 +332,18 @@ extension NativeBridgePlugin {
 /// forbidden by the bridge contract either) can't cross-talk.
 final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
     private let call: CAPPluginCall
+    private let stop: ImportStop
     private let emitPickProgress: ([String: Any]) -> Void
     private let onFinished: () -> Void
 
     init(
         call: CAPPluginCall,
+        stop: ImportStop,
         emitPickProgress: @escaping ([String: Any]) -> Void,
         onFinished: @escaping () -> Void
     ) {
         self.call = call
+        self.stop = stop
         self.emitPickProgress = emitPickProgress
         self.onFinished = onFinished
     }
@@ -290,9 +368,12 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
 
         Task {
             var handles: [[String: Any]] = []
-            for (index, result) in results.enumerated() {
+            for (index, result) in results.enumerated() where !stop.isStopped {
+                // At once: a film in iCloud gives its first number only when the download moves.
+                emitPickProgress(["index": index, "total": results.count, "stage": "loading", "fraction": 0])
                 let outcome = await Self.importOne(
                     result: result,
+                    stop: stop,
                     onFraction: { [emitPickProgress] fraction in
                         emitPickProgress([
                             "index": index,
@@ -312,6 +393,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
                     ])
                     handles.append(handleDict)
                 case .failed(let fault):
+                    if stop.isStopped { break }
                     // A dropped item must be VISIBLE: with every item failing
                     // (e.g. iCloud originals with no network) the old silent
                     // nil-drop resolved `handles: []` — indistinguishable
@@ -324,6 +406,10 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
                         "fraction": 1,
                     ]) { $1 })
                 }
+            }
+            if stop.isStopped {
+                MediaSandbox.remove(assetIds: handles.compactMap { $0["id"] as? String })
+                handles = []
             }
             call.resolve(["handles": handles])
             onFinished()
@@ -378,6 +464,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
     /// 2026-08-19).
     private static func importOne(
         result: PHPickerResult,
+        stop: ImportStop,
         onFraction: @escaping (Double) -> Void
     ) async -> ImportOutcome {
         let provider = result.itemProvider
@@ -401,7 +488,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
         // may have already reclaimed the temp file. For an iCloud-offloaded
         // original this call IS the download; its returned `Progress` is the
         // only feedback that exists, so it's observed and forwarded.
-        enum LoadResult {
+        enum LoadResult: @unchecked Sendable {
             case success(URL)
             case failure([String: Any])
         }
@@ -412,16 +499,18 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
         // the pick→import boundary.
         let observationBox = ObservationBox()
         let outcome: LoadResult = await withCheckedContinuation { (continuation: CheckedContinuation<LoadResult, Never>) in
+            let answer = OneAnswer(continuation)
             let progress = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { tempURL, error in
                 observationBox.invalidate()
                 if let error {
-                    continuation.resume(returning: .failure(ImportFault.payload(error)))
+                    answer.give(.failure(ImportFault.payload(error)))
                     return
                 }
                 guard let tempURL else {
-                    continuation.resume(returning: .failure(["error": "no file"]))
+                    answer.give(.failure(["error": "no file"]))
                     return
                 }
+                if stop.isStopped { return }
                 let ext = tempURL.pathExtension.isEmpty
                     ? (kind == "video" ? "mov" : "jpg")
                     : tempURL.pathExtension
@@ -431,13 +520,19 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
                         assetId: assetId,
                         fileExtension: ext
                     )
-                    continuation.resume(returning: .success(copied))
+                    // Cancel came during the copy: nobody waits for this file any more.
+                    if !answer.give(.success(copied)) { MediaSandbox.remove(assetIds: [assetId]) }
                 } catch {
-                    continuation.resume(returning: .failure(ImportFault.payload(error)))
+                    answer.give(.failure(ImportFault.payload(error)))
                 }
             }
             observationBox.observation = progress.observe(\.fractionCompleted, options: [.new]) { prog, _ in
                 onFraction(prog.fractionCompleted)
+            }
+            stop.onStop {
+                observationBox.invalidate()
+                progress.cancel()
+                answer.give(.failure([:]))
             }
         }
         withExtendedLifetime(observationBox) {}
@@ -447,6 +542,9 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
         case .success(let url): custodyURL = url
         case .failure(let fault): return .failed(fault)
         }
+        // The name in Photos ("IMG_0042"), for the person. The file keeps its id as its name.
+        let suggested = (provider.suggestedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = suggested.isEmpty ? custodyURL.lastPathComponent : "\(suggested).\(custodyURL.pathExtension)"
 
         if kind == "image" {
             let attrs = try? FileManager.default.attributesOfItem(atPath: custodyURL.path)
@@ -455,7 +553,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
                 "id": assetId,
                 "uri": custodyURL.path,
                 "kind": "image",
-                "fileName": custodyURL.lastPathComponent,
+                "fileName": fileName,
                 "sizeBytes": sizeBytes,
                 "durationMicros": 0,
                 "width": 0,
@@ -483,7 +581,7 @@ final class MediaPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UI
             "id": assetId,
             "uri": custodyURL.path,
             "kind": probed.kind,
-            "fileName": custodyURL.lastPathComponent,
+            "fileName": fileName,
             "sizeBytes": sizeBytes,
             "durationMicros": probed.durationMicros,
             "width": probed.width,

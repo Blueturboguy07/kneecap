@@ -77,6 +77,35 @@ public enum MediaSandbox {
 		return dest
 	}
 
+	/// The ids of all imports that have a file here. A file with another name (no UUID) is not in the list.
+	public static func storedIds() -> [String] {
+		Array(Set(importFiles().map(\.id))).sorted()
+	}
+
+	/// Removes the copy, the preview film and the small pictures of these imports. Answers the bytes of the files.
+	@discardableResult
+	public static func remove(assetIds: [String]) -> Int64 {
+		let ids = Set(assetIds.compactMap { UUID(uuidString: $0)?.uuidString })
+		var bytes: Int64 = 0
+		for file in importFiles() where ids.contains(file.id) {
+			let size = (try? file.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+			if (try? FileManager.default.removeItem(at: file.url)) != nil { bytes += Int64(size) }
+		}
+		return bytes
+	}
+
+	/// `Media/<id>.<ext>`, `Proxies/<id>.mp4` and the folders `Thumbnails/<id>`.
+	private static func importFiles() -> [(id: String, url: URL)] {
+		guard let root = try? rootDirectory() else { return [] }
+		return ["Media", "Proxies", "Thumbnails"].flatMap { name -> [(id: String, url: URL)] in
+			let urls = (try? FileManager.default.contentsOfDirectory(
+				at: root.appendingPathComponent(name), includingPropertiesForKeys: [.fileSizeKey])) ?? []
+			return urls.compactMap { url in
+				UUID(uuidString: url.deletingPathExtension().lastPathComponent).map { ($0.uuidString, url) }
+			}
+		}
+	}
+
 	public static func proxyURL(assetId: String) throws -> URL {
 		try proxyDirectory().appendingPathComponent("\(assetId).mp4")
 	}
