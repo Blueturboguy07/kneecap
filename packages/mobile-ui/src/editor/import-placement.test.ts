@@ -4,7 +4,7 @@ import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
 import { getNativeBridge, type NativeBridge } from "@kneecap/native-bridge";
 import { storageService } from "../../../editor-core/src/services/storage/service";
-import { importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
+import { endSpeedChange, importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
 
 const SECOND = 120_000;
 let bridge: NativeBridge;
@@ -255,12 +255,12 @@ test("with transitions a text stays on the same picture of its clip", async () =
 	expect(onClip()).toEqual([1, 6]);
 });
 
-// "Speed" leaves a hole in the row, and "+" closes it.
+// Up to 1.0.21 "Speed" left a hole in the row. A project can still have one, and "+" closes it.
 test("a text stays on its clip when the row had a hole", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [4, 5] });
 	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
-	setRetime({ editor, ref: { trackId: id, elementId: elements[0].id }, rate: 2, maintainPitch: false });
+	editor.timeline.updateElementRetime({ trackId: id, elementId: elements[0].id, retime: { rate: 2, maintainPitch: false } });
 	expect(mainRow()).toEqual([[0, 2], [4, 5]]);
 	putBeside({ tracks: { text: [["title", 5, 1]] } });
 	putLineAt(2);
@@ -273,7 +273,7 @@ test("when a hole in the row closes, no text or sound slides over the one before
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [4, 5] });
 	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
-	setRetime({ editor, ref: { trackId: id, elementId: elements[0].id }, rate: 2, maintainPitch: false });
+	editor.timeline.updateElementRetime({ trackId: id, elementId: elements[0].id, retime: { rate: 2, maintainPitch: false } });
 	putBeside({ tracks: { text: [["title", 4.5, 1]], audio: [["voice 1", 0, 3], ["voice 2", 4, 2], ["voice 3", 7, 1]] } });
 	putLineAt(9);
 	expect(await pickFilms({ lengths: [3] })).toEqual([[0, 2], [2, 5], [7, 3]]);
@@ -288,4 +288,62 @@ test("a film that the phone could not store leaves no black hole in the row", as
 	await new Promise((resolve) => setTimeout(resolve, 1));
 	expect(mainRow()).toEqual([[0, 2], [2, 7], [9, 3]]);
 	expect(beside()).toEqual({ title: 9.5 });
+});
+
+/** The person moves the Speed slider of a clip of the row, step by step, and lets it go. */
+function speed({ clip, rates }: { clip: number; rates: number[] }) {
+	const editor = EditorCore.getInstance();
+	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
+	for (const rate of rates) setRetime({ editor, ref: { trackId: id, elementId: elements[clip].id }, rate, maintainPitch: true });
+	endSpeedChange();
+}
+
+// Up to 1.0.21 a faster clip left a hole in the row, and a slower one lay over the next clip.
+test.each<[string, number, number[], number[][], Record<string, number>]>([
+	["faster", 2, [1.4, 2], [[0, 2], [2, 2], [4, 5]], { title: 1, "on it": 2.5, next: 4, song: 0, sound: 5, layer: 6, late: 9 }],
+	["slower", 0.5, [0.7, 0.5], [[0, 2], [2, 8], [10, 5]], { title: 1, "on it": 4, next: 10, song: 0, sound: 11, layer: 12, late: 15 }],
+])("Speed: %s", async (_, rate, rates, row, starts) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [2, 4, 5] });
+	putBeside({
+		tracks: {
+			text: [["title", 1, 1], ["on it", 3, 3], ["next", 6, 1]],
+			video: [["layer", 8, 1]],
+			audio: [["song", 0, 5], ["sound", 7, 1], ["late", 11, 1]],
+		},
+	});
+	const before = editor.scenes.getActiveScene().tracks;
+	speed({ clip: 1, rates });
+	expect(mainRow()).toEqual(row);
+	expect(beside()).toEqual(starts);
+	const { overlay } = editor.scenes.getActiveScene().tracks;
+	// The text shows as long as its part of the clip, so the text of the next clip can start with that clip.
+	expect(overlay[0].elements.map((e) => Number(e.duration) / SECOND)).toEqual([1, 3 / rate, 1]);
+	const after = editor.scenes.getActiveScene().tracks;
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
+	editor.command.redo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(after);
+	speed({ clip: 1, rates: [1] });
+	expect(mainRow()).toEqual([[0, 2], [2, 4], [6, 5]]);
+	expect(beside()).toEqual(beside(before));
+});
+
+test("the captions of a faster clip stay with its words, and the captions after it follow", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	putBeside({ tracks: { caption: [["one", 0, 2], ["two", 2, 2], ["three", 4, 3]] } });
+	const tracks = editor.scenes.getActiveScene().tracks;
+	const word = (text: string, from: number, to: number) => ({ text, startTime: mediaTimeFromSeconds({ seconds: from }), endTime: mediaTimeFromSeconds({ seconds: to }) });
+	const overlay = tracks.overlay.map((track) =>
+		track.type === "caption" ? { ...track, elements: track.elements.map((e) => ({ ...e, words: [word("a", 0, 1), word("b", 1, 2)] })) } : track,
+	);
+	editor.timeline.updateTracks({ ...tracks, overlay });
+	speed({ clip: 0, rates: [2] });
+	const captions = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "caption" ? track.elements : []));
+	expect(captions.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND, Number(e.words[1].endTime) / SECOND])).toEqual([
+		[0, 1, 1],
+		[1, 1, 1],
+		[2, 3, 2],
+	]);
 });

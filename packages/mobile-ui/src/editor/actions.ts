@@ -22,7 +22,9 @@ import {
 	UpdateProjectSettingsCommand,
 	TransitionsSnapshotCommand,
 	TracksSnapshotCommand,
+	type Command,
 } from "@kneecap/editor-core/commands";
+import { FONT_SIZE_SCALE_REFERENCE } from "@kneecap/editor-core/text/typography";
 import {
 	buildTextElement,
 	buildStickerElement,
@@ -31,6 +33,7 @@ import {
 	calculateTotalDuration,
 	isVisualElement,
 	computeGroupResize,
+	applyElementUpdate,
 	moveWithMainTrack,
 	type GroupResizeMember,
 } from "@kneecap/editor-core/timeline";
@@ -516,21 +519,25 @@ export function commitElementMove({
  * timeline). Bails on a stale order (id missing/extra — e.g. an edit
  * landed mid-drag) rather than guessing. `moveBeside`: the texts, sounds and
  * layers move together with their clips; without it they keep their time.
+ * `changedClip`: a clip of the row in its new form (Speed gives it a new length).
  */
 function commitRebuttedMain({
 	editor,
 	orderedIds,
 	moveBeside = false,
+	changedClip,
 }: {
 	editor: EditorCore;
 	orderedIds: readonly string[];
 	moveBeside?: boolean;
+	changedClip?: TimelineElement;
 }): void {
 	const before = editor.scenes.getActiveScene().tracks;
 	if (orderedIds.length !== before.main.elements.length) return;
 	const byId = new Map(before.main.elements.map((el) => [el.id, el]));
+	if (changedClip?.type === "video" || changedClip?.type === "image") byId.set(changedClip.id, changedClip);
 	let cursor = ZERO_MEDIA_TIME;
-	let changed = false;
+	let changed = Boolean(changedClip);
 	const rebutted: typeof before.main.elements = [];
 	for (const [index, id] of orderedIds.entries()) {
 		const el = byId.get(id);
@@ -626,9 +633,6 @@ export function setElementParam({
 	});
 }
 
-/** Speed panel control: flat multiplier + Maintain Pitch, both real
- *  `RetimeConfig` fields consumed by `@/retime` (soundtouchjs pitch shift
- *  at `retime/audio-stretch.ts`, already implemented per plan M8 item 3). */
 /**
  * Set / replace / remove ("none") the main-track transition after a clip —
  * one undoable TransitionsSnapshotCommand per confirm, apply-to-all
@@ -687,6 +691,20 @@ export function setMainTrackTransition({
 	});
 }
 
+/** The last step of the Speed slider while the finger is on it. */
+let speedStep: { elementId: string; command: Command | null } | null = null;
+
+/** The finger left the Speed slider: the next change has its own Undo. */
+export function endSpeedChange(): void {
+	speedStep = null;
+}
+
+/** Speed panel control: flat multiplier + Maintain Pitch, both real
+ *  `RetimeConfig` fields consumed by `@/retime` (soundtouchjs pitch shift
+ *  at `retime/audio-stretch.ts`, already implemented per plan M8 item 3).
+ *  On the main row the later clips follow, and the texts, captions, sounds
+ *  and layers move with their clips. The slider calls this for each step: a
+ *  step takes the place of the one before it, so one move is one Undo. */
 export function setRetime({
 	editor,
 	ref,
@@ -698,12 +716,23 @@ export function setRetime({
 	rate: number;
 	maintainPitch: boolean;
 }): void {
-	const retime: RetimeConfig = { rate, maintainPitch };
-	editor.command.execute({
-		command: new UpdateElementsCommand({
-			updates: [{ trackId: ref.trackId, elementId: ref.elementId, patch: { retime } }],
-		}),
-	});
+	const patch: { retime: RetimeConfig } = { retime: { rate, maintainPitch } };
+	const { elementId, trackId } = ref;
+	if (speedStep?.elementId === elementId && speedStep.command === editor.command.getLastCommand()) editor.command.undo();
+	const { tracks } = editor.scenes.getActiveScene();
+	const row = [...tracks.main.elements].sort((a, b) => a.startTime - b.startTime);
+	const clip = row.find((element) => element.id === elementId);
+	if (clip) {
+		commitRebuttedMain({
+			editor,
+			orderedIds: row.map((element) => element.id),
+			moveBeside: true,
+			changedClip: applyElementUpdate({ element: clip, patch, context: { tracks, trackId } }),
+		});
+	} else {
+		editor.command.execute({ command: new UpdateElementsCommand({ updates: [{ trackId, elementId, patch }] }) });
+	}
+	speedStep = { elementId, command: editor.command.getLastCommand() };
 }
 
 export function toggleReversed({ editor, ref }: { editor: EditorCore; ref: ElementRef }): void {
@@ -805,6 +834,10 @@ export function toggleEffectEnabled({
  *  15 only 6. */
 const TALL_TEXT_SIZE = 5;
 
+/** The biggest size at which "New text" fits the width: its words are about 4 times as wide as the text is high. */
+const widestTextSize = ({ width, height }: { width: number; height: number }) =>
+	Math.floor((width / height) * (FONT_SIZE_SCALE_REFERENCE / 4.2));
+
 export function insertTextElement({
 	editor,
 	content,
@@ -818,11 +851,13 @@ export function insertTextElement({
 		raw: { params: { content, ...(fontSize && { fontSize }) } },
 		startTime: editor.playback.getCurrentTime(),
 	});
-	// In a tall video not bigger than the text on top: "Add text" after "Start with text" fits the width too.
+	// In a tall video the new text fits the width, and it is not bigger than the text on top.
 	const { canvasSize } = editor.project.getActive().settings;
+	const usual = Number(create.params.fontSize);
+	const widest = widestTextSize(canvasSize);
 	const [top] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "text" ? track.elements : []));
-	const topSize = Math.max(TALL_TEXT_SIZE, Number(top?.params.fontSize));
-	if (canvasSize.height > canvasSize.width && topSize < Number(create.params.fontSize)) create.params.fontSize = topSize;
+	const like = top ? Math.max(TALL_TEXT_SIZE, Number(top.params.fontSize)) : widest < usual ? TALL_TEXT_SIZE : usual;
+	if (canvasSize.height > canvasSize.width) create.params.fontSize = Math.min(usual, widest, like);
 	const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "text" } });
 	editor.command.execute({ command });
 	const trackId = command.getTrackId();

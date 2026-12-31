@@ -17,6 +17,7 @@ interface ParamRowProps {
 	max?: number;
 	step?: number;
 	onChange: (value: number) => void;
+	onCommit?: () => void;
 	formatValue?: (value: number) => string;
 	className?: string;
 }
@@ -27,14 +28,14 @@ interface ParamRowProps {
  * opacity, Speed rate). One row = one real engine param write per drag
  * frame via the caller's `onChange`.
  */
-export function ParamRow({ label, value, min = 0, max = 100, step = 1, onChange, formatValue, className }: ParamRowProps) {
+export function ParamRow({ label, value, min = 0, max = 100, step = 1, onChange, onCommit, formatValue, className }: ParamRowProps) {
 	return (
 		<div className={cn("cc-param-row", className)}>
 			<div className="cc-param-row__head">
 				<span className="cc-param-row__label">{label}</span>
 				<span className="cc-param-row__value">{formatValue ? formatValue(value) : value}</span>
 			</div>
-			<CcSlider value={value} min={min} max={max} step={step} onChange={onChange} aria-label={label} />
+			<CcSlider value={value} min={min} max={max} step={step} onChange={onChange} onCommit={onCommit} aria-label={label} />
 		</div>
 	);
 }
