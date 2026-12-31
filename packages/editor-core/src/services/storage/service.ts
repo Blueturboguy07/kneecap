@@ -512,6 +512,26 @@ class StorageService {
 		]);
 	}
 
+	/** Every UUID (in capitals) in the stored projects and in the media lists, also of a project that the app does
+	 *  not show. The file of an import has a UUID as its name: `url`, the three relative paths and an old `name` hold
+	 *  it. It fails when one of them cannot be read. */
+	async uuidsInUse(): Promise<Set<string>> {
+		const projects = await this.projectsAdapter.getAll();
+		const prefix = `${this.config.mediaDb}-`;
+		const lists = new Set([
+			...(await indexedDB.databases()).flatMap(({ name }) => (name?.startsWith(prefix) ? [name] : [])),
+			...(await this.projectsAdapter.list()).map((id) => prefix + id),
+		]);
+		const records: unknown[] = [...projects];
+		for (const dbName of lists) {
+			records.push(...(await new IndexedDBAdapter<MediaAssetData>({ dbName, storeName: "media-metadata" }).getAll()));
+		}
+		const uuids = records.flatMap(
+			(record) => JSON.stringify(record).match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? [],
+		);
+		return new Set(uuids.map((uuid) => uuid.toUpperCase()));
+	}
+
 	async clearAllData(): Promise<void> {
 		await this.projectsAdapter.clear();
 		// project-specific media and timelines cleaned up when projects are deleted

@@ -17,7 +17,23 @@ describe("import from Photos on the iPhone", () => {
 
 	test("each way to import shows why something did not come in", () => {
 		expect(read("packages/mobile-ui/src/components/editor/editor-shell.tsx")).toContain("onFault: reportChromeError");
+		expect(read("apps/mobile/src/app/app-root.tsx")).toContain("onFault: onImportFault");
 		expect(read("packages/mobile-ui/src/components/panels/audio-panel.tsx")).toContain("setImportError(shownError(text))");
+	});
+
+	test("New project opens the picker first and makes the project only when something came in", () => {
+		const app = read("apps/mobile/src/app/app-root.tsx");
+		const body = app.split("const newProject = async () => {")[1]?.split("\n	};")[0] ?? "";
+		const order = ["loadPickedMedia(", "media.assets.length === 0", "return;", "createNewProject(", "placeLoadedMedia(", "onOpenEditor("];
+		const places = order.map((word) => body.indexOf(word));
+		expect(places).not.toContain(-1);
+		expect(places).toEqual([...places].sort((a, b) => a - b));
+	});
+
+	test("the ids of the files are asked at the start, before an import can begin", () => {
+		const mount = read("apps/mobile/src/app/app-root.tsx").split("export function mountApp()")[1] ?? "";
+		expect(mount.indexOf("bridge.listMedia?.()")).toBeGreaterThan(0);
+		expect(mount.indexOf("bridge.listMedia?.()")).toBeLessThan(mount.indexOf("createRoot(container)"));
 	});
 
 	test('the "+" of the timeline stays on the screen beside a long clip', () => {

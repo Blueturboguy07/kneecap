@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SceneTracks } from "@kneecap/editor-core/timeline";
 import { friendlyClipNames, isMachineFileName } from "./clip-names";
+import { importedItemName } from "./use-media-import";
 
 function element(id: string, type: string, name: string, startTime: number) {
 	return { id, type, name, startTime };
@@ -56,4 +57,12 @@ describe("friendlyClipNames", () => {
 		expect(names.has("t1")).toBe(false);
 		expect(names.get("a1")).toBe("Audio 1");
 	});
+});
+
+test("the cover of an import shows the name of the film, or its kind and time, never a UUID", () => {
+	const fileName = "D8D4E573-C3F5-4016-BB06-FFD02D98F58F.mov";
+	expect(importedItemName({ fileName: "IMG_0042.MOV", kind: "video", durationMicros: 12_000_000 })).toBe("IMG_0042.MOV");
+	expect(importedItemName({ fileName, kind: "video", durationMicros: 72_400_000 })).toBe("video (1:12)");
+	expect(importedItemName({ fileName, kind: "video", durationMicros: 300_000 })).toBe("video (0:01)");
+	expect(importedItemName({ fileName: fileName.replace("mov", "heic"), kind: "image", durationMicros: 0 })).toBe("photo");
 });

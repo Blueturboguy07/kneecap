@@ -398,6 +398,52 @@ jobs:
           path: ${{ runner.temp }}/ios-sim-editor-test
           if-no-files-found: warn
 
+      - name: Zip the test app for the iOS 18 job
+        run: ditto -c -k --sequesterRsrc --keepParent "$RUNNER_TEMP/editor-test-dd/Build/Products/Debug-iphonesimulator/App.app" "$RUNNER_TEMP/kneecap-editor-test-app.zip"
+
+      - name: Upload the test app for the iOS 18 job
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sim-editor-test-app
+          path: ${{ runner.temp }}/kneecap-editor-test-app.zip
+          retention-days: 3
+          if-no-files-found: error
+
+  # Up to 1.0.17 each photo and film went away again on iOS 17 and 18, and the job above did not see it: its image has
+  # only the newest iOS. This job uses the same test app on iOS 18. The image macos-15 has an iOS 18 simulator, so
+  # nothing downloads. After the job above, so one Mac runner is in use at a time. It takes about 5 minutes.
+  ios-18-import:
+    name: iOS 18 (a picked photo stays in the project)
+    needs: ios-simulator-build
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the test app
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-sim-editor-test-app
+          path: ${{ runner.temp }}/test-app
+
+      - name: "Import test: New project with a photo, then 2 reopens (iOS 18 simulator)"
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          ditto -x -k "$RUNNER_TEMP/test-app/kneecap-editor-test-app.zip" "$RUNNER_TEMP/test-app"
+          python3 scripts/ios-sim-editor-test.py "$RUNNER_TEMP/test-app/App.app" "$RUNNER_TEMP/ios-18-import" --import-only 18
+
+      - name: Upload the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-18-import
+          path: ${{ runner.temp }}/ios-18-import
+          retention-days: 3
+          if-no-files-found: warn
+
   android-debug-build:
     name: Android (debug APK)
     runs-on: ubuntu-latest

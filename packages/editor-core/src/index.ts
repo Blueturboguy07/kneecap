@@ -65,7 +65,12 @@ export * from "./edl";
 export type { MediaAsset, MediaType } from "./media/types";
 export {
 	importMediaFromNative,
+	loadMediaFromNative,
+	addLoadedMedia,
+	loadedMediaFaultText,
 	buildMediaAssetFromNativeImport,
+	type LoadedMedia,
+	removeUnusedMedia,
 	type NativeMediaSource,
 	type NativeMediaHandle,
 	type NativeProxyProgress,

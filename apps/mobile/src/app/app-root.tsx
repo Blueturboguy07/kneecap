@@ -23,7 +23,9 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
 	EditorCore,
+	loadedMediaFaultText,
 	mediaTimeToSeconds,
+	removeUnusedMedia,
 	registerNativeMediaPathResolver,
 	registerNativeAudioRouter,
 	type MediaTime,
@@ -31,7 +33,14 @@ import {
 import { getNativeBridge } from "@kneecap/native-bridge";
 import { loadFontAtlas, loadFonts } from "@kneecap/editor-core/fonts/local-fonts";
 import { useEditor } from "@kneecap/editor-core/react";
-import { EditorShell, ensurePreviewGpu, onShownError } from "@kneecap/mobile-ui";
+import {
+	EditorShell,
+	ensurePreviewGpu,
+	loadPickedMedia,
+	onShownError,
+	placeLoadedMedia,
+	useMediaImport,
+} from "@kneecap/mobile-ui";
 import { closeEditorProject, projectHasElements, waitForCloseWork } from "./close-project";
 import { CrashBoundary } from "./crash-screen";
 import { SettingsScreen } from "./settings-screen";
@@ -41,6 +50,24 @@ import { UpdateCard, useUpdateFree } from "../publik/update";
 
 const NOOP_BOOTSTRAP = async () => {};
 
+const UNUSED_MEDIA_REMOVED = "kneecap-unused-media-removed";
+/** Asked at the start, before the person can import something. Null: done before, or not an iPhone. */
+let mediaAtStart: Promise<string[] | null> = Promise.resolve(null);
+
+/** One time, when the list of projects is there: removes the files that belong to no project. */
+async function removeUnusedMediaOnce(): Promise<void> {
+	try {
+		const stored = await mediaAtStart;
+		const { removeMedia } = await getNativeBridge();
+		if (!stored || !removeMedia || localStorage.getItem(UNUSED_MEDIA_REMOVED)) return;
+		const bytes = await removeUnusedMedia({ stored, removeMedia });
+		localStorage.setItem(UNUSED_MEDIA_REMOVED, "1");
+		console.log(`[kneecap-storage] files of no project removed: ${Math.round(bytes / 1_048_576)} MB`);
+	} catch (error) {
+		// Nothing is lost: the next start tries again.
+		console.error("Could not remove the files of no project:", error);
+	}
+}
 
 /** "closing": the editor is off the screen and closeEditorProject (close-project.ts)
  *  runs; Home shows when it ends. */
@@ -73,6 +100,8 @@ function App() {
 	const [screen, setScreen] = useState<Screen>({ name: "home" });
 	/** Shown on the home screen after the editor failed. */
 	const [editorError, setEditorError] = useState<string | null>(null);
+	/** Shown in the editor when a part of the pick of "New project" did not come in. */
+	const [importFault, setImportFault] = useState<string | null>(null);
 	/** True from the first close tap until Home shows: a second tap does nothing. */
 	const closingRef = useRef(false);
 	/** The open project had an element (or its state was not known) when the editor
@@ -93,6 +122,7 @@ function App() {
 		const hadContentAtOpen = hadContentAtOpenRef.current;
 		void closeEditorProject({ editor: EditorCore.getInstance(), afterError, hadContentAtOpen }).finally(() => {
 			closingRef.current = false;
+			setImportFault(null);
 			setScreen({ name: "home" });
 		});
 	};
@@ -114,6 +144,7 @@ function App() {
 			>
 				<EditorShell
 					bootstrap={NOOP_BOOTSTRAP}
+					importFault={importFault}
 					topBarExtra={<BugButton page="Editor" />}
 					onBack={() => {
 						if (closingRef.current) return;
@@ -142,9 +173,10 @@ function App() {
 	return (
 		<HomeScreen
 			initialError={editorError}
-			onOpenEditor={() => {
+			onImportFault={setImportFault}
+			onOpenEditor={({ isNew }) => {
 				// The project is loaded now (HomeScreen's run awaits the task first).
-				hadContentAtOpenRef.current = projectHasElements({ editor: EditorCore.getInstance() }) !== false;
+				hadContentAtOpenRef.current = !isNew && projectHasElements({ editor: EditorCore.getInstance() }) !== false;
 				setEditorError(null);
 				setScreen({ name: "editor" });
 			}}
@@ -155,11 +187,13 @@ function App() {
 
 function HomeScreen({
 	initialError,
+	onImportFault,
 	onOpenEditor,
 	onOpenSettings,
 }: {
 	initialError: string | null;
-	onOpenEditor: () => void;
+	onImportFault: (text: string) => void;
+	onOpenEditor: (opened: { isNew: boolean }) => void;
 	onOpenSettings: () => void;
 }) {
 	const editor = useEditor();
@@ -178,13 +212,14 @@ function HomeScreen({
 	const listLoaded = useEditor((e) => e.project.getIsInitialized());
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(initialError);
+	const { cover, runImport } = useMediaImport();
 
 	useEffect(() => {
 		// Run once per mount; `editor` is the process-wide singleton and never
 		// changes identity, so omitting it from the deps array is safe (this
 		// app's eslint scope doesn't load the react-hooks plugin, hence a plain
 		// comment instead of a rule disable).
-		void editor.project.loadAllProjects();
+		void editor.project.loadAllProjects().then(removeUnusedMediaOnce);
 	}, []);
 
 	// The step "Found a bug? Have an idea?": once, on a quiet home page, after the first-run screen.
@@ -207,7 +242,7 @@ function HomeScreen({
 			// land on its own project, not on the one this task opens.
 			await waitForCloseWork();
 			await task();
-			if (open) onOpenEditor();
+			if (open) onOpenEditor({ isNew: false });
 		} catch (err) {
 			const text = err instanceof Error ? err.message : "Something went wrong";
 			PublikReport.note(text);
@@ -215,6 +250,19 @@ function HomeScreen({
 		} finally {
 			setBusy(false);
 		}
+	};
+
+	/** The photo picker opens at once. The project is made only when something came in, so Cancel leaves the list as it is. */
+	const newProject = async () => {
+		const media = await runImport((onProgress) => loadPickedMedia({ onProgress }));
+		if (media.assets.length === 0) {
+			const fault = loadedMediaFaultText(media);
+			if (fault) throw new Error(fault);
+			return;
+		}
+		await editor.project.createNewProject({ name: nextProjectName(projects.map((p) => p.name)) });
+		placeLoadedMedia({ editor, media, onFault: onImportFault });
+		onOpenEditor({ isNew: true });
 	};
 
 	return (
@@ -234,12 +282,7 @@ function HomeScreen({
 						className="kc-home__new"
 						aria-label="New project"
 						disabled={busy}
-						onClick={() =>
-							void run(
-								() => editor.project.createNewProject({ name: nextProjectName(projects.map((p) => p.name)) }),
-								{ open: true },
-							)
-						}
+						onClick={() => void run(newProject, { open: false })}
 					>
 						{/* A narrow phone shows "+ New": the bug button takes the room (app-root.css). */}
 						+ New<span className="kc-home__new-more"> project</span>
@@ -273,6 +316,7 @@ function HomeScreen({
 					))}
 				</ul>
 			)}
+			{cover}
 		</div>
 	);
 }
@@ -428,6 +472,10 @@ export function mountApp() {
 	// font for that frame — @font-face alone only loads on first CSS use,
 	// which never happens for canvas-drawn text.
 	void loadFonts({ families: ["Albert Sans"] });
+	if (!localStorage.getItem(UNUSED_MEDIA_REMOVED)) {
+		mediaAtStart = getNativeBridge().then((bridge) => bridge.listMedia?.() ?? null);
+		mediaAtStart.catch(() => {});
+	}
 	// Anchor persisted container-RELATIVE media paths to THIS install's
 	// custody root before any project load needs them (iOS rotates the
 	// container UUID every update/reinstall — media/native-paths.ts). Fire

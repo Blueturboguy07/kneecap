@@ -36,6 +36,7 @@ import {
 	useSceneTransitions,
 } from "../../editor/use-live-editor";
 import { bootstrapDemoProject } from "../../editor/demo-project";
+import { useMediaImport } from "../../editor/use-media-import";
 import { useTimelineProjectVM } from "../../editor/use-timeline-project-vm";
 import {
 	splitAtPlayhead,
@@ -92,6 +93,8 @@ interface EditorShellProps {
 	bootstrap?: () => Promise<unknown>;
 	/** TopBar's `extra`. */
 	topBarExtra?: ReactNode;
+	/** Why something of the first pick ("New project") did not come in. */
+	importFault?: string | null;
 }
 
 /** Selected-clip actions, mobile-editor style: the frequent verbs live DIRECTLY
@@ -229,7 +232,7 @@ const BACKGROUND_PRESETS = ["#000000", "#FFFFFF", "#101010", "#1E3A5F", "#4A1942
  * only the dev harness — see `bootstrap`/`onBack` above for the two knobs
  * that made that possible without forking the component.
  */
-export function EditorShell({ className, onBack, bootstrap, topBarExtra }: EditorShellProps) {
+export function EditorShell({ className, onBack, bootstrap, topBarExtra, importFault }: EditorShellProps) {
 	const editor = useLiveEditor();
 	const [ready, setReady] = useState(false);
 	const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
@@ -249,16 +252,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 	 *  on the founder's iPhone a dead pickMedia call surfaced as a
 	 *  whole-app death screen (2026-08-18). */
 	const [chromeError, setChromeError] = useState<string | null>(null);
-	/** Non-null while the "+" import flow is in flight — from the tap that
-	 *  opens the picker until every picked asset's native proxy transcode
-	 *  lands (or the picker is cancelled). Drives the same ProgressOverlay
-	 *  the export sheet uses; without it the seconds of native transcode
-	 *  after picking looked like a dead button (founder's device,
-	 *  2026-08-19). */
-	const [importProgress, setImportProgress] = useState<{
-		percent: number;
-		label: string;
-	} | null>(null);
+	const { isImporting, cover: importCover, runImport } = useMediaImport();
 	const timelineProject = useTimelineProjectVM();
 
 	// Engine-backed transitions -> the TimelineView's Record<afterClipId, vm>
@@ -317,34 +311,14 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 			onFault: (text: string) => void;
 		}) => Promise<number>,
 	) => {
-		if (importProgress) return; // one import at a time
+		if (isImporting) return; // one import at a time
 		setChromeError(null);
-		// Indeterminate 0% while the OS picker is up; the picker sheet
-		// covers it, and a cancelled pick clears it in `finally`.
-		setImportProgress({ percent: 0, label: "Choosing media…" });
-		importer({
-			editor,
-			onProgress: (p) => {
-				const overall =
-					((p.index + Math.min(1, Math.max(0, p.fraction))) /
-						Math.max(1, p.total)) *
-					100;
-				// "picking" = post-pick load/copy, which for iCloud-stored
-				// originals is a real download — name it, or minutes of it
-				// read as a hang.
-				const label =
-					p.stage === "picking"
-						? `Preparing media ${p.index + 1} of ${p.total}…`
-						: p.total > 1
-							? `Importing ${p.index + 1} of ${p.total}…`
-							: `Importing ${p.fileName}…`;
-				setImportProgress({ percent: Math.round(overall), label });
-			},
-			onFault: reportChromeError,
-		})
-			.catch(reportChromeError)
-			.finally(() => setImportProgress(null));
+		runImport((onProgress) => importer({ editor, onProgress, onFault: reportChromeError })).catch(reportChromeError);
 	};
+
+	useEffect(() => {
+		if (importFault) reportChromeError(importFault);
+	}, [importFault]);
 
 	useEffect(() => {
 		(bootstrap ?? bootstrapDemoProject)().then(() => setReady(true));
@@ -549,9 +523,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra }: Edito
 				</button>
 			)}
 
-			{importProgress && (
-				<ProgressOverlay percent={importProgress.percent} label={importProgress.label} />
-			)}
+			{importCover}
 
 			{deadSpaceProgress && (
 				<ProgressOverlay percent={deadSpaceProgress.percent} label="Listening for dead space…" />

@@ -345,6 +345,88 @@ describe("importMediaFromNative", () => {
 		expect(shown).toEqual([]);
 	});
 
+	/** The iPhone part: a film answers with "error" only after Cancel, like the converter. */
+	function slowFilms() {
+		const removed: string[] = [];
+		let stopFilm = () => {};
+		const stopped = new Promise<void>((resolve) => { stopFilm = resolve; });
+		const source = fakeSource({
+			pickMedia: async () => [makeHandle("done"), makeHandle("slow"), makeHandle("next")],
+			async *generateProxy({ handle: h }) {
+				if (h.id === "done") {
+					yield { assetId: h.id, stage: "done", fraction: 1, proxyUri: `/sandbox/Proxies/${h.id}.mp4` };
+					return;
+				}
+				yield { assetId: h.id, stage: "transcoding", fraction: 0.3 };
+				await stopped;
+				yield { assetId: h.id, stage: "error", fraction: 1, error: "Swift.CancellationError 1" };
+			},
+			cancelImport: async () => stopFilm(),
+			removeMedia: async ({ ids }) => removed.push(...ids),
+		});
+		return { source, removed };
+	}
+
+	test("Cancel while a film is prepared: nothing comes in, no message, and the files of the whole pick go away", async () => {
+		const editor = EditorCore.getInstance();
+		const { source, removed } = slowFilms();
+		const shown: string[] = [];
+		const labels: string[] = [];
+		const result = await importMediaFromNative({
+			editor,
+			projectId: "p1",
+			source,
+			kinds: ["video"],
+			allowMultiple: true,
+			onFault: (text) => shown.push(text),
+			onProgress: (p) => {
+				labels.push(`${p.fileName} ${p.stage}`);
+				if (p.stage === "transcoding") p.cancel?.();
+			},
+		});
+		expect(result).toEqual({ imported: [], failed: [] });
+		expect(editor.media.getAssets()).toHaveLength(0);
+		expect(shown).toEqual([]);
+		expect(removed).toEqual(["done", "slow", "next"]);
+		expect(labels.at(-1)).toBe("slow.mp4 transcoding"); // the cover says nothing new after Cancel
+	});
+
+	test("Cancel while a film comes out of iCloud: the picker answers with nothing", async () => {
+		let answer = (_: NativeMediaHandle[]) => {};
+		const result = await importMediaFromNative({
+			editor: EditorCore.getInstance(),
+			projectId: "p1",
+			source: fakeSource({
+				pickMedia: ({ onProgress }) => {
+					onProgress?.({ index: 0, total: 1, stage: "loading", fraction: 0 });
+					return new Promise((resolve) => { answer = resolve; setTimeout(() => cancel?.(), 0); });
+				},
+				cancelImport: async () => answer([]),
+			}),
+			kinds: ["video"],
+			allowMultiple: true,
+			onProgress: (p) => { cancel = p.cancel; },
+		});
+		expect(result.imported).toHaveLength(0);
+	});
+	let cancel: (() => void) | undefined;
+
+	test("where the phone cannot stop an import (Android), the cover gets no Cancel", async () => {
+		const cancels: unknown[] = [];
+		const { source } = slowFilms();
+		source.cancelImport = undefined;
+		source.pickMedia = async () => [makeHandle("done")];
+		await importMediaFromNative({
+			editor: EditorCore.getInstance(),
+			projectId: "p1",
+			source,
+			kinds: ["video"],
+			allowMultiple: true,
+			onProgress: (p) => cancels.push(p.cancel),
+		});
+		expect(new Set(cancels)).toEqual(new Set([undefined]));
+	});
+
 	test("multiple successful imports each get distinct MediaAsset ids", async () => {
 		const editor = EditorCore.getInstance();
 		const h1 = makeHandle("m1");

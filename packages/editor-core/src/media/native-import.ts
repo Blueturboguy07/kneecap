@@ -86,6 +86,9 @@ export interface NativeMediaSource {
 		handle: NativeMediaHandle;
 		spec: { targetHeight: number; shortGop: boolean };
 	}): AsyncGenerator<NativeProxyProgress>;
+	/** Only where the native side can stop an import (iPhone). Without it the cover has no Cancel. */
+	cancelImport?(): Promise<void>;
+	removeMedia?(params: { ids: string[] }): Promise<number>;
 	toPlaybackUri(nativeUri: string): string;
 	/** See `@kneecap/native-bridge` `NativeBridge.getMediaRoot` — null on
 	 *  web or when the native build predates the method. */
@@ -232,13 +235,26 @@ export interface NativeImportProgress {
 	index: number;
 	total: number;
 	fileName: string;
+	/** Absent in the stage "picking": the item is not read yet. */
+	kind?: MediaType;
+	durationMicros?: number;
 	stage: NativeProxyProgress["stage"] | "picking";
 	fraction: number;
+	/** The Cancel button: the import ends, and nothing of it stays. */
+	cancel?: () => void;
 }
 
-export interface ImportMediaFromNativeParams {
-	editor: EditorCore;
-	projectId: string;
+/** What a pick gave. It is not in a project yet. */
+export interface LoadedMedia {
+	assets: Omit<MediaAsset, "id">[];
+	failed: NativeImportFailure[];
+	faults: ImportFault[];
+	/** All items of the pick, also the ones that did not come in. */
+	total: number;
+	isSound: boolean;
+}
+
+export interface LoadMediaFromNativeParams {
 	source: NativeMediaSource;
 	kinds: MediaType[];
 	allowMultiple: boolean;
@@ -251,6 +267,11 @@ export interface ImportMediaFromNativeParams {
 	 * pick a video" report from the founder's device (2026-08-19).
 	 */
 	onProgress?: (progress: NativeImportProgress) => void;
+}
+
+export interface ImportMediaFromNativeParams extends LoadMediaFromNativeParams {
+	editor: EditorCore;
+	projectId: string;
 	/** One message in plain words when something of the pick did not come in. The toasts below
 	 *  go only to the console: no part of the app shows them (report 7f9908ca). */
 	onFault?: (text: string) => void;
@@ -266,29 +287,42 @@ export interface ImportMediaFromNativeResult {
 	failed: NativeImportFailure[];
 }
 
+/** The message for the person when something of the pick did not come in, else null. */
+export function loadedMediaFaultText({ faults, total, isSound }: LoadedMedia): string | null {
+	return faults.length > 0 ? importFaultText({ faults, total, isSound }) : null;
+}
+
 /**
- * The end-to-end M4 import flow: pick → (per asset) generate proxy →
- * construct + commit a `MediaAsset`. Plan M4 item 7's import-failure UX
+ * The first half of the M4 import flow: pick → (per asset) generate proxy. It needs no project: "New project"
+ * makes one only when something came in. Plan M4 item 7's import-failure UX
  * (unsupported codec, proxy-generation failure) is handled per-asset — one
  * bad clip in a multi-select doesn't abort the rest, matching
  * `MediaPickerCoordinator.importOne`'s same one-bad-item-doesn't-lose-the-
  * batch policy on the native side.
  */
-export async function importMediaFromNative({
-	editor,
-	projectId,
+export async function loadMediaFromNative({
 	source,
 	kinds,
 	allowMultiple,
 	proxySpec = { targetHeight: 540, shortGop: true },
 	onProgress,
-	onFault,
-}: ImportMediaFromNativeParams): Promise<ImportMediaFromNativeResult> {
-	const faults: ImportFault[] = [];
-	const tellFaults = ({ total }: { total: number }) => {
-		if (faults.length > 0) {
-			onFault?.(importFaultText({ faults, total, isSound: kinds.every((kind) => kind === "audio") }));
-		}
+}: LoadMediaFromNativeParams): Promise<LoadedMedia> {
+	const loaded: LoadedMedia = {
+		assets: [],
+		failed: [],
+		faults: [],
+		total: 0,
+		isSound: kinds.every((kind) => kind === "audio"),
+	};
+	let isCancelled = false;
+	const cancel = source.cancelImport
+		? () => {
+				isCancelled = true;
+				void source.cancelImport?.();
+			}
+		: undefined;
+	const report = (progress: NativeImportProgress) => {
+		if (!isCancelled) onProgress?.({ ...progress, cancel });
 	};
 	const handles = await source.pickMedia({
 		kinds,
@@ -298,14 +332,14 @@ export async function importMediaFromNative({
 				// A dropped item must be VISIBLE — the silent version made an
 				// all-failed batch (e.g. iCloud originals with no network)
 				// indistinguishable from a user cancel (2026-08-19).
-				faults.push(pick);
+				loaded.faults.push(pick);
 				toast.error({
 					message: `Couldn't load item ${pick.index + 1} of ${pick.total}`,
 					description: `${pick.error ?? "unknown error"} — if it's stored in iCloud, check your connection and try again`,
 				});
 				return;
 			}
-			onProgress?.({
+			report({
 				index: pick.index,
 				total: pick.total,
 				fileName: "",
@@ -314,31 +348,27 @@ export async function importMediaFromNative({
 			});
 		},
 	});
-	const total = handles.length + faults.length;
-	if (handles.length === 0 && faults.length > 0) {
-		// Not a cancel: everything the user chose failed to load.
-		tellFaults({ total });
-		return { imported: [], failed: [] };
-	}
+	loaded.total = handles.length + loaded.faults.length;
+	// Nothing to do: a cancel, or everything the user chose failed to load.
+	if (handles.length === 0) return isCancelled ? { ...loaded, faults: [] } : loaded;
 
 	// One root lookup per import batch; null (web / old native build) just
 	// disables relative-path persistence, it never blocks the import.
 	const mediaRoot = await source.getMediaRoot().catch(() => null);
 
-	const imported: MediaAsset[] = [];
-	const failed: NativeImportFailure[] = [];
-
 	for (const [index, handle] of handles.entries()) {
-		// Announce the asset before its first native event arrives — the gap
-		// between picker dismissal and the first "transcoding" event is
-		// exactly where the UI used to look dead.
-		onProgress?.({
+		if (isCancelled) break;
+		const item = {
 			index,
 			total: handles.length,
 			fileName: handle.fileName,
-			stage: "queued",
-			fraction: 0,
-		});
+			kind: handle.kind,
+			durationMicros: handle.durationMicros,
+		};
+		// Announce the asset before its first native event arrives — the gap
+		// between picker dismissal and the first "transcoding" event is
+		// exactly where the UI used to look dead.
+		report({ ...item, stage: "queued", fraction: 0 });
 		let finalProxy: NativeProxyProgress | null = null;
 
 		// Images never enter the proxy transcode: the native pipeline is a
@@ -358,13 +388,7 @@ export async function importMediaFromNative({
 				proxyUri: handle.uri,
 				thumbnailUris: handle.kind === "image" ? [handle.uri] : [],
 			};
-			onProgress?.({
-				index,
-				total: handles.length,
-				fileName: handle.fileName,
-				stage: "done",
-				fraction: 1,
-			});
+			report({ ...item, stage: "done", fraction: 1 });
 		}
 
 		try {
@@ -373,22 +397,19 @@ export async function importMediaFromNative({
 					handle,
 					spec: proxySpec,
 				})) {
-					onProgress?.({
-						index,
-						total: handles.length,
-						fileName: handle.fileName,
-						stage: progress.stage,
-						fraction: progress.fraction,
-					});
+					report({ ...item, stage: progress.stage, fraction: progress.fraction });
 					if (progress.stage === "done" || progress.stage === "error") {
 						finalProxy = progress;
+					} else if (isCancelled) {
+						// Cancel came before the native side had started this film.
+						void source.cancelImport?.();
 					}
 				}
 			}
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			failed.push({ handle, error: message });
-			faults.push({ error: message });
+			loaded.failed.push({ handle, error: message });
+			loaded.faults.push({ error: message });
 			toast.error({
 				message: `Couldn't process "${handle.fileName}"`,
 				description: message,
@@ -398,30 +419,59 @@ export async function importMediaFromNative({
 
 		if (!finalProxy || finalProxy.stage === "error") {
 			const message = finalProxy?.error ?? "proxy generation produced no result";
-			failed.push({ handle, error: message });
-			faults.push({ error: message, reason: finalProxy?.reason });
-			toast.error({
-				message: `Couldn't process "${handle.fileName}"`,
-				description: message,
-			});
+			loaded.failed.push({ handle, error: message });
+			loaded.faults.push({ error: message, reason: finalProxy?.reason });
+			if (!isCancelled) {
+				toast.error({
+					message: `Couldn't process "${handle.fileName}"`,
+					description: message,
+				});
+			}
 			continue;
 		}
 
-		const assetInput = buildMediaAssetFromNativeImport({
-			handle,
-			proxy: finalProxy,
-			toPlaybackUri: source.toPlaybackUri,
-			mediaRoot,
-		});
+		loaded.assets.push(
+			buildMediaAssetFromNativeImport({
+				handle,
+				proxy: finalProxy,
+				toPlaybackUri: source.toPlaybackUri,
+				mediaRoot,
+			}),
+		);
+	}
 
+	// The files that no project will use: all of them after Cancel, else the ones that failed.
+	const unused = isCancelled ? handles : loaded.failed.map(({ handle }) => handle);
+	if (unused.length > 0) await source.removeMedia?.({ ids: unused.map(({ id }) => id) }).catch(() => 0);
+	return isCancelled ? { ...loaded, assets: [], failed: [], faults: [] } : loaded;
+}
+
+/** The second half: puts what came in into the open project. */
+export function addLoadedMedia({
+	editor,
+	projectId,
+	media,
+	onFault,
+}: {
+	editor: EditorCore;
+	projectId: string;
+	media: LoadedMedia;
+	onFault?: (text: string) => void;
+}): ImportMediaFromNativeResult {
+	const tellFaults = () => {
+		const text = loadedMediaFaultText(media);
+		if (text) onFault?.(text);
+	};
+	const imported: MediaAsset[] = [];
+	for (const asset of media.assets) {
 		const command = new AddMediaAssetCommand({
 			projectId,
-			asset: assetInput,
+			asset,
 			// The store answers after the clip shows; without a word the clip only went away again.
 			onSaveFailed: (error) => {
 				const isFull = storageService.isQuotaExceededError({ error });
-				faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
-				tellFaults({ total });
+				media.faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
+				tellFaults();
 			},
 		});
 		editor.command.execute({ command });
@@ -429,12 +479,39 @@ export async function importMediaFromNative({
 		const createdId = command.getAssetId();
 		const created = editor.media
 			.getAssets()
-			.find((asset) => asset.id === createdId);
+			.find((candidate) => candidate.id === createdId);
 		if (created) {
 			imported.push(created);
 		}
 	}
+	tellFaults();
+	return { imported, failed: media.failed };
+}
 
-	tellFaults({ total });
-	return { imported, failed };
+/** The end-to-end M4 import flow into the open project. */
+export async function importMediaFromNative({
+	editor,
+	projectId,
+	onFault,
+	...params
+}: ImportMediaFromNativeParams): Promise<ImportMediaFromNativeResult> {
+	return addLoadedMedia({ editor, projectId, media: await loadMediaFromNative(params), onFault });
+}
+
+/**
+ * Removes the files of imports that no project names, and answers their bytes. Up to 1.0.17 the app lost each photo and
+ * film on an iPhone before iOS 26, but its copy stayed; the files of deleted projects stayed too.
+ * `stored`: the ids of all files, asked before an import could start. So the file of an import of now is not in it.
+ * When one project cannot be read, this fails and nothing is removed.
+ */
+export async function removeUnusedMedia({
+	stored,
+	removeMedia,
+}: {
+	stored: string[];
+	removeMedia: (params: { ids: string[] }) => Promise<number>;
+}): Promise<number> {
+	const inUse = await storageService.uuidsInUse();
+	const ids = stored.filter((id) => !inUse.has(id.toUpperCase()));
+	return ids.length > 0 ? removeMedia({ ids }) : 0;
 }
