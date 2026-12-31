@@ -31,6 +31,7 @@ import {
 	calculateTotalDuration,
 	isVisualElement,
 	computeGroupResize,
+	moveWithMainTrack,
 	type GroupResizeMember,
 } from "@kneecap/editor-core/timeline";
 import {
@@ -513,14 +514,17 @@ export function commitElementMove({
  * the transition square vanished after a reorder (founder, 2026-08-22:
  * it rendered at the OLD array-neighbor boundary, off the end of the
  * timeline). Bails on a stale order (id missing/extra — e.g. an edit
- * landed mid-drag) rather than guessing.
+ * landed mid-drag) rather than guessing. `moveBeside`: the texts, sounds and
+ * layers move together with their clips; without it they keep their time.
  */
 function commitRebuttedMain({
 	editor,
 	orderedIds,
+	moveBeside = false,
 }: {
 	editor: EditorCore;
 	orderedIds: readonly string[];
+	moveBeside?: boolean;
 }): void {
 	const before = editor.scenes.getActiveScene().tracks;
 	if (orderedIds.length !== before.main.elements.length) return;
@@ -538,10 +542,12 @@ function commitRebuttedMain({
 		rebutted.push(next);
 	}
 	if (!changed) return;
+	const main = { ...before.main, elements: rebutted };
+	const { fps } = editor.project.getActive().settings;
 	editor.command.execute({
 		command: new TracksSnapshotCommand({
 			before,
-			after: { ...before, main: { ...before.main, elements: rebutted } },
+			after: moveBeside ? moveWithMainTrack({ tracks: before, main, fps }) : { ...before, main },
 		}),
 	});
 }
@@ -795,21 +801,38 @@ export function toggleEffectEnabled({
 
 // ---------------------------------- Text ------------------------------------
 
+/** The size of a text goes with the height of the video: in a 9:16 video about 20 letters fit the width at 5, at the usual
+ *  15 only 6. */
+const TALL_TEXT_SIZE = 5;
+
 export function insertTextElement({
 	editor,
 	content,
+	fontSize,
 }: {
 	editor: EditorCore;
 	content: string;
+	fontSize?: number;
 }): ElementRef | null {
 	const create = buildTextElement({
-		raw: { params: { content } },
+		raw: { params: { content, ...(fontSize && { fontSize }) } },
 		startTime: editor.playback.getCurrentTime(),
 	});
+	// In a tall video not bigger than the text on top: "Add text" after "Start with text" fits the width too.
+	const { canvasSize } = editor.project.getActive().settings;
+	const [top] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "text" ? track.elements : []));
+	const topSize = Math.max(TALL_TEXT_SIZE, Number(top?.params.fontSize));
+	if (canvasSize.height > canvasSize.width && topSize < Number(create.params.fontSize)) create.params.fontSize = topSize;
 	const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "text" } });
 	editor.command.execute({ command });
 	const trackId = command.getTrackId();
 	return trackId ? { trackId, elementId: command.getElementId() } : null;
+}
+
+/** "Start with text": a project without a photo or film, tall for a phone. It has one text, 5 seconds, on black. */
+export async function createTextProject({ editor, name }: { editor: EditorCore; name: string }): Promise<void> {
+	await editor.project.createNewProject({ name, canvasSize: { width: 1080, height: 1920 } });
+	insertTextElement({ editor, content: "Your text", fontSize: TALL_TEXT_SIZE });
 }
 
 // ----------------------------- Media import ---------------------------------
@@ -856,8 +879,8 @@ function mainRowIndexAtPlayhead({ editor }: { editor: EditorCore }): number {
 
 /**
  * Puts a pick into the open project: into the main row, at the cut nearest to the playhead, one after the other in the
- * order of the pick. The clips after them move to the right. Up to 1.0.19 a clip became a layer on top when the playhead
- * was not at the end. Texts, sounds and overlays keep their time, as when a clip changes its place in the row by drag.
+ * order of the pick. The clips after them move to the right, with the texts, sounds and layers that start on them. Up to
+ * 1.0.19 a clip became a layer on top when the playhead was not at the end; in 1.0.20 only the clips moved.
  */
 export function placeLoadedMedia({
 	editor,
@@ -878,7 +901,7 @@ export function placeLoadedMedia({
 		onFault: (text) => {
 			// A clip that the phone could not store went away again: its place in the row closes.
 			const row = editor.scenes.getActiveSceneOrNull()?.tracks.main.elements ?? [];
-			commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id) });
+			commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id), moveBeside: true });
 			onFault(text);
 		},
 		place: (assets) =>

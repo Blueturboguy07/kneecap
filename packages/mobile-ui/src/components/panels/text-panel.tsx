@@ -93,7 +93,7 @@ export function TextPanel({ editor, elementRef, element, typeAtOnce = false, onC
 					<ParamRow
 						label="Size"
 						value={fontSize}
-						min={8}
+						min={2}
 						max={160}
 						step={1}
 						onChange={(value) => setElementParam({ editor, ref: elementRef, key: "fontSize", value })}

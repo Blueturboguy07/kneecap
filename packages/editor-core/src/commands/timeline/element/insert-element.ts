@@ -17,6 +17,7 @@ import {
 	applyPlacement,
 	canElementGoOnTrack,
 	insertIntoMainTrack,
+	moveWithMainTrack,
 	resolveTrackPlacement,
 	validateElementTrackCompatibility,
 } from "@/timeline/placement";
@@ -31,7 +32,7 @@ type InsertElementPlacement =
 	 *  the playhead sits over empty main space. */
 	| { mode: "newTrack"; trackType: TrackType; position?: "highest" | "default" }
 	/** A photo or film in the main row, before the clip that has this place now.
-	 *  The clips after it move to the right, and the row keeps no hole. */
+	 *  The clips after it move to the right with all that starts on them, and the row keeps no hole. */
 	| { mode: "mainRow"; index: number };
 
 export interface InsertElementParams {
@@ -243,7 +244,8 @@ export class InsertElementCommand extends Command {
 				element,
 				index: placement.index,
 			});
-			return { updatedTracks: { ...tracks, main }, targetTrackId: main.id };
+			const { fps } = EditorCore.getInstance().project.getActive().settings;
+			return { updatedTracks: moveWithMainTrack({ tracks, main, fps }), targetTrackId: main.id };
 		}
 
 		if (
