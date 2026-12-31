@@ -122,6 +122,14 @@ describe("HIGH 1: the export size is its own setting, and the canvas stays", () 
 		expect(overlay).toContain("layoutSize: editor.project.getActive().settings.canvasSize,");
 	});
 
+	// Up to 1.0.21 the texts had the times of the row: after each fade they came later than their clip.
+	it("the texts, captions and stickers have the times of the film, as the preview", () => {
+		const sheet = code("packages/mobile-ui/src/components/panels/export-sheet.tsx");
+		const frames = between(sheet, "renderOverlayFrames({", "onProgress:");
+		expect(frames).toContain("tracks: editor.timeline.getRenderTracks() ??");
+		expect(frames).toContain("durationTicks: editor.timeline.getTotalDuration()");
+	});
+
 	it("the top-bar chip shows the export size; the Aspect ratio sheet keeps the canvas short side", () => {
 		const shell = code(SHELL);
 		expect(shell).toContain("resolutionLabel={resolutionLabelFor(getExportSize({ settings }))}");

@@ -34,15 +34,19 @@ import dev.kneecap.app.edl.EdlTransform
  * Sequence-index layout of the returned `Composition` (also documented on
  * `CrossfadeCompositorSettings`):
  *   0                    -> base sequence: every main-track video/image clip,
- *                           hard-cut, in order. Always fully opaque.
+ *                           hard-cut, in order. Always fully opaque. A clip
+ *                           after a cross-fade starts here at the end of the
+ *                           fade: sequence 1.. shows its first part.
  *   1..transitions.size  -> one short overlay sequence per CROSS-FADE
  *                           transition (non-crossfade `EdlTransition.kind`s
  *                           degrade to a hard cut, i.e. contribute NO
  *                           sequence — plan §2.3 rule 3/4).
  *   next..               -> one sequence per clip on an `overlay` track of
  *                           `trackType` video/graphic (PiP-style layers).
- *   last N                -> one sequence per `audio`-kind track
- *                           (video removed on every item).
+ *   last N                -> the audio of the main track and of each
+ *                           `audio`-kind track (video removed on every item):
+ *                           one sequence, or more when clips lie over each
+ *                           other (`FilmTimes.lanes`).
  *
  * Text/caption overlays do NOT get their own sequence — they are collected
  * into a single composition-level `OverlayEffect` (see `EdlTextOverlay`).
@@ -114,7 +118,7 @@ object EdlToComposition {
          *  it — see `PrerenderedOverlay`. */
         overlayFrames: List<PrerenderedOverlay.Frame> = emptyList(),
     ): Composition {
-        val edl = withPictureBelow(project)
+        val edl = FilmTimes.of(withPictureBelow(project))
         val tps = edl.meta.ticksPerSecond
         fun us(ticks: Long): Long = ticksToUs(ticks, tps)
 
@@ -154,7 +158,8 @@ object EdlToComposition {
         // inferred is what produced, in order on the emulator: the gap
         // exception, then a released-audio-input crash at 54%.
         var baseSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-        for (clip in mainClips) {
+        val fades = FilmTimes.fades(edl)
+        for ((index, clip) in mainClips.withIndex()) {
             baseSeqBuilder = baseSeqBuilder.addItem(
                 buildEditedMediaItem(
                     clip = clip,
@@ -166,6 +171,7 @@ object EdlToComposition {
                     frameRate = outputFrameRate,
                     outputWidth = edl.output.resolutionWidth,
                     outputHeight = edl.output.resolutionHeight,
+                    fadeInTicks = mainClips.getOrNull(index - 1)?.let { fades[it.clipId] } ?: 0L,
                     // Video only — the main track's audio rides its own
                     // sequence (see "audio sequences" below).
                     removeAudio = true,
@@ -216,7 +222,7 @@ object EdlToComposition {
                 )
             }
 
-            val windowStartTicks = afterClip.startTicks + afterClip.durationTicks - transition.durationTicks
+            val windowStartTicks = incomingClip.startTicks
             val windowStartUs = us(windowStartTicks)
             val windowEndUs = us(afterClip.startTicks + afterClip.durationTicks)
 
@@ -236,12 +242,11 @@ object EdlToComposition {
                 canvasWidth = edl.meta.canvasWidth,
                 canvasHeight = edl.meta.canvasHeight,
                 frameRate = outputFrameRate,
-                // Audio is a hard cut under a video cross-fade — Media3 has
-                // no mixer-gain-ramp API to crossfade audio the same way
-                // (see TransitionAlphaMath's doc comment); the base
-                // sequence's own copy of `incomingClip` already carries its
-                // audio starting exactly at `windowEndUs`, so including audio
-                // here too would double it up during the transition window.
+                // The same size as in the base sequence: without it the
+                // picture jumps to another size at the end of the fade.
+                outputWidth = edl.output.resolutionWidth,
+                outputHeight = edl.output.resolutionHeight,
+                // The sound of both clips is in the audio sequences below.
                 removeAudio = true,
             )
             // A sequence whose FIRST item is a gap has no track to infer its
@@ -389,7 +394,7 @@ object EdlToComposition {
             sequences.add(seqBuilder.build())
         }
 
-        for (source in audioSources) addAudioSequence(source)
+        for (source in audioSources) FilmTimes.lanes(source).forEach(::addAudioSequence)
 
         // -- text/caption overlays: one composition-level OverlayEffect -----
         // Preview-rendered frames win when supplied; the native Spannable
@@ -488,6 +493,8 @@ object EdlToComposition {
          *  Every sequence is gap-padded from 0, so it is the clip's own
          *  startTicks except for a transition head (see the caller). */
         itemStartTicks: Long = clip.startTicks,
+        /** The first part of the clip that a cross-fade sequence shows: this item starts after it. */
+        fadeInTicks: Long = 0L,
         /** False when the compositor owns this item's opacity (animated PiP). */
         applyOpacity: Boolean = true,
     ): EditedMediaItem {
@@ -524,13 +531,13 @@ object EdlToComposition {
             // EditedMediaItem's own `setDurationUs` below is NOT a substitute;
             // both are required, and `setFrameRate` tells it how many frames
             // to emit across that span.
-            mediaItemBuilder.setImageDurationMs(us(clip.durationTicks) / 1_000)
+            mediaItemBuilder.setImageDurationMs(us(clip.durationTicks - fadeInTicks) / 1_000)
             // Media3 reads the kind of a picture from the end of its file name; this one has none.
             if (sourceUri == BLACK_PNG) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
         } else {
             mediaItemBuilder.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionUs(us(clip.sourceStartTicks))
+                    .setStartPositionUs(us(clip.sourceStartTicks + Math.round(fadeInTicks * clip.speed.toDouble())))
                     .setEndPositionUs(us(clip.sourceEndTicks))
                     .build(),
             )
@@ -587,7 +594,7 @@ object EdlToComposition {
             )
 
         if (isImage) {
-            builder.setDurationUs(us(clip.durationTicks))
+            builder.setDurationUs(us(clip.durationTicks - fadeInTicks))
             builder.setFrameRate(frameRate)
         }
         if (clip.speed.numerator != clip.speed.denominator) {
