@@ -9,7 +9,6 @@ import androidx.media3.common.util.Size
 import androidx.media3.effect.AlphaScale
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
 import com.google.common.collect.ImmutableList
 import androidx.media3.transformer.EditedMediaItem
@@ -33,16 +32,20 @@ import dev.kneecap.app.edl.EdlTransform
  *
  * Sequence-index layout of the returned `Composition` (also documented on
  * `CrossfadeCompositorSettings`):
- *   0                    -> base sequence: every main-track video/image clip,
- *                           hard-cut, in order. Always fully opaque. A clip
- *                           after a cross-fade starts here at the end of the
- *                           fade: sequence 1.. shows its first part.
- *   1..transitions.size  -> one short overlay sequence per CROSS-FADE
- *                           transition (non-crossfade `EdlTransition.kind`s
- *                           degrade to a hard cut, i.e. contribute NO
- *                           sequence — plan §2.3 rule 3/4).
+ * media3 puts the FIRST sequence on top, and takes the times and the length
+ * of the film from it. So the order is from the top to the bottom:
+ *   0                    -> a clear picture as long as the film. Only when a
+ *                           layer or a cross-fade follows.
  *   next..               -> one sequence per clip on an `overlay` track of
  *                           `trackType` video/graphic (PiP-style layers).
+ *   next..               -> one sequence per CROSS-FADE transition
+ *                           (non-crossfade `EdlTransition.kind`s degrade to a
+ *                           hard cut, i.e. contribute NO sequence — plan §2.3
+ *                           rule 3/4).
+ *   next                 -> base sequence: every main-track video/image clip,
+ *                           hard-cut, in order. Always fully opaque. A clip
+ *                           after a cross-fade starts here at the end of the
+ *                           fade: the sequence above shows its first part.
  *   last N                -> the audio of the main track and of each
  *                           `audio`-kind track (video removed on every item):
  *                           one sequence, or more when clips lie over each
@@ -71,44 +74,46 @@ object EdlToComposition {
         val main = edl.mainTrack() ?: return edl
         val endTicks = timelineEndTicks(edl)
         if (endTicks <= 0 || main.clips.any { it.kind == "video" || it.kind == "image" }) return edl
-        val asset = EdlAsset(
-            assetId = "black",
-            kind = EdlAssetKind.IMAGE,
-            name = "black",
-            sourceUri = BLACK_PNG,
-            codec = null,
-            width = 2,
-            height = 2,
-            durationTicks = null,
-            rotationDegrees = 0,
-            hasAudio = false,
-        )
-        val clip = EdlClip(
-            clipId = "black",
-            kind = "image",
-            assetId = asset.assetId,
-            name = "black",
-            startTicks = 0,
-            durationTicks = endTicks,
-            sourceStartTicks = 0,
-            sourceEndTicks = endTicks,
-            speed = EdlRational(1, 1),
-            maintainPitch = false,
-            volumeDb = 0.0,
-            muted = false,
-            hidden = false,
-            transform = EdlTransform(0.0, 0.0, 1.0, 1.0, 0.0),
-            opacity = 1.0,
-            effects = emptyList(),
-            hasMasks = false,
-            animations = emptyList(),
-            params = emptyMap(),
-        )
         return edl.copy(
-            assets = edl.assets + asset,
-            tracks = edl.tracks.map { if (it === main) it.copy(clips = listOf(clip)) else it },
+            assets = edl.assets + BLACK_ASSET,
+            tracks = edl.tracks.map { if (it === main) it.copy(clips = listOf(blackClip(endTicks))) else it },
         )
     }
+
+    private val BLACK_ASSET = EdlAsset(
+        assetId = "black",
+        kind = EdlAssetKind.IMAGE,
+        name = "black",
+        sourceUri = BLACK_PNG,
+        codec = null,
+        width = 2,
+        height = 2,
+        durationTicks = null,
+        rotationDegrees = 0,
+        hasAudio = false,
+    )
+
+    private fun blackClip(endTicks: Long) = EdlClip(
+        clipId = "black",
+        kind = "image",
+        assetId = BLACK_ASSET.assetId,
+        name = "black",
+        startTicks = 0,
+        durationTicks = endTicks,
+        sourceStartTicks = 0,
+        sourceEndTicks = endTicks,
+        speed = EdlRational(1, 1),
+        maintainPitch = false,
+        volumeDb = 0.0,
+        muted = false,
+        hidden = false,
+        transform = EdlTransform(0.0, 0.0, 1.0, 1.0, 0.0),
+        opacity = 1.0,
+        effects = emptyList(),
+        hasMasks = false,
+        animations = emptyList(),
+        params = emptyMap(),
+    )
 
     fun buildComposition(
         project: Edl,
@@ -137,18 +142,26 @@ object EdlToComposition {
             edl.output.fps.numerator.toDouble() / edl.output.fps.denominator.toDouble(),
         ).toInt().coerceAtLeast(1)
 
-        val sequences = mutableListOf<EditedMediaItemSequence>()
         // The project runs to the LAST thing on any track, which is routinely
         // a caption or title that outlives the final video clip. 1.0.5: taken
         // from every clip and overlay end (`timelineEndTicks`), not only from
         // `meta.durationTicks`, so a stale meta value cannot cut a tail short.
         val mainEndTicks = mainClips.maxOf { it.startTicks + it.durationTicks }
         val projectEndTicks = maxOf(timelineEndTicks(edl), mainEndTicks)
-        val transitionWindows = mutableMapOf<Int, TransitionAlphaMath.Window>()
-        val overlaySettingsByIndex = mutableMapOf<Int, StaticOverlaySettings>()
-        val animatedOverlayAlphaByIndex = mutableMapOf<Int, CrossfadeCompositorSettings.AnimatedOverlayAlpha>()
+        // The pictures above the main row, from the bottom to the top, each with its opacity at a time of the film.
+        val above = mutableListOf<Pair<EditedMediaItemSequence, (Long) -> Float>>()
+        /** Clear before and after its time. A sequence that ends keeps its last picture on the film, so blank
+         *  frames follow it. */
+        fun addAbove(item: EditedMediaItem, startUs: Long, endUs: Long, opacity: (Long) -> Float) {
+            val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
+            if (startUs > 0) sequence.addGap(startUs)
+            sequence.addItem(item)
+            val restUs = us(projectEndTicks) - endUs
+            if (restUs > 0) sequence.addGap(restUs)
+            above.add(sequence.build() to { timeUs -> if (timeUs < startUs || timeUs > endUs - 1_000) 0f else opacity(timeUs) })
+        }
 
-        // -- index 0: base sequence, hard-cut, always opaque -----------------
+        // -- base sequence, hard-cut, always opaque ---------------------------
         // DECLARED track types, not inferred. media3 1.11.0 replaced the
         // (now-deprecated) experimentalSetForce{Audio,Video}Track flags with
         // this constructor, and declaring them is what lets a sequence contain
@@ -187,10 +200,8 @@ object EdlToComposition {
         if (mainEndTicks < projectEndTicks) {
             baseSeqBuilder = baseSeqBuilder.addGap(us(projectEndTicks - mainEndTicks))
         }
-        sequences.add(baseSeqBuilder.build())
 
-        // -- 1..N: one overlay sequence per cross-fade transition ------------
-        var nextIndex = 1
+        // -- one sequence per cross-fade transition ---------------------------
         val clipsByStart = mainClips
         for (transition in edl.transitions) {
             if (TransitionAlphaMath.classify(transition.kind) != TransitionAlphaMath.TransitionKind.CROSSFADE) {
@@ -249,27 +260,11 @@ object EdlToComposition {
                 // The sound of both clips is in the audio sequences below.
                 removeAudio = true,
             )
-            // A sequence whose FIRST item is a gap has no track to infer its
-            // format from, so Media3 throws "If the first item in the sequence
-            // is a Gap, then forceAudioTrack or forceVideoTrack flag must be
-            // set". This sequence is video-only (`removeAudio = true` above),
-            // so the video track is the one to force — and ONLY when a gap is
-            // actually emitted: forcing a track that the items already supply
-            // makes Media3 generate silence/blank frames alongside the real
-            // samples, which fails later inside the graph rather than here.
-            val overlaySeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-            if (windowStartUs > 0) {
-                overlaySeqBuilder.addGap(windowStartUs)
-            }
-            val overlaySeq = overlaySeqBuilder
-                .addItem(overlayItem)
-                .build()
-            sequences.add(overlaySeq)
-            transitionWindows[nextIndex] = TransitionAlphaMath.Window(windowStartUs, windowEndUs)
-            nextIndex++
+            val window = TransitionAlphaMath.Window(windowStartUs, windowEndUs)
+            addAbove(overlayItem, windowStartUs, windowEndUs) { TransitionAlphaMath.alphaAt(window, it) }
         }
 
-        // -- next..: overlay video/graphic tracks (PiP-style layers) ---------
+        // -- overlay video/graphic tracks (PiP-style layers) ---------
         val overlayVisualTracks = edl.tracks.filter {
             it.kind == EdlTrackKind.OVERLAY &&
                 (it.trackType == EdlTrackType.VIDEO || it.trackType == EdlTrackType.GRAPHIC)
@@ -280,7 +275,6 @@ object EdlToComposition {
                 // overlay frames carry them (1.0.7, see OverlayClips).
                 if (!OverlayClips.isPipMediaClip(clip)) continue
                 val asset = requireAsset(edl, clip)
-                val animated = KeyframeEvaluator.hasVisualAnimations(clip)
                 val item = buildEditedMediaItem(
                     clip = clip,
                     asset = asset,
@@ -292,43 +286,40 @@ object EdlToComposition {
                     outputWidth = edl.output.resolutionWidth,
                     outputHeight = edl.output.resolutionHeight,
                     removeAudio = true, // PiP/overlay visual layers are silent in v1.
-                    // A keyframed PiP clip gets its per-frame alpha from the
-                    // compositor (it composites over video, so real alpha is
-                    // needed); the item itself carries no opacity effect.
-                    applyOpacity = !animated,
+                    // `addAbove` has the opacity: a layer lies over a picture, so it needs real alpha.
+                    applyOpacity = false,
                 )
-                // Gap-first sequence, video-only — same rule as the
-                // transition sequence above.
-                val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-                if (clip.startTicks > 0) {
-                    seqBuilder.addGap(us(clip.startTicks))
+                val startUs = us(clip.startTicks)
+                val channels = KeyframeEvaluator.visualChannels(clip)
+                addAbove(item, startUs, startUs + us(clip.durationTicks)) {
+                    val localTicks = KeyframeEvaluator.localTicks(it, startUs, tps, clip.durationTicks)
+                    KeyframeEvaluator.resolveOpacity(clip.opacity, channels, localTicks).coerceIn(0.0, 1.0).toFloat()
                 }
-                val seq = seqBuilder
-                    .addItem(item)
-                    .build()
-                sequences.add(seq)
-                if (animated) {
-                    // Round 47: geometry (position/scale/rotation, keyframed)
-                    // is applied ONCE, by the item's animated
-                    // `EdlTransformEffect`; the compositor only supplies the
-                    // evaluated alpha. NOTE the static path below applies
-                    // scale/rotation here AND (when non-identity) in the item
-                    // effect — that pre-existing double application is left
-                    // as-is for static clips and needs the emulator golden
-                    // frame to settle; animated clips deliberately do not
-                    // inherit it.
-                    animatedOverlayAlphaByIndex[nextIndex] =
-                        CrossfadeCompositorSettings.AnimatedOverlayAlpha(clip, us(clip.startTicks), tps)
-                } else {
-                    overlaySettingsByIndex[nextIndex] = StaticOverlaySettings.Builder()
-                        .setAlphaScale(clip.opacity.toFloat())
-                        .setScale(clip.transform.scaleX.toFloat(), clip.transform.scaleY.toFloat())
-                        .setRotationDegrees(clip.transform.rotateDegrees.toFloat())
-                        .build()
-                }
-                nextIndex++
             }
         }
+
+        // -- all the pictures, from the top to the bottom (see the class doc) --
+        val opacities = mutableListOf<(Long) -> Float>()
+        val sequences = mutableListOf<EditedMediaItemSequence>()
+        if (above.isNotEmpty()) {
+            val clear = buildEditedMediaItem(
+                clip = blackClip(projectEndTicks),
+                asset = BLACK_ASSET,
+                us = ::us,
+                ticksPerSecond = tps,
+                canvasWidth = edl.meta.canvasWidth,
+                canvasHeight = edl.meta.canvasHeight,
+                frameRate = outputFrameRate,
+                removeAudio = true,
+            )
+            sequences.add(EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(clear).build())
+            opacities.add { 0f }
+            for ((sequence, opacity) in above.asReversed()) {
+                sequences.add(sequence)
+                opacities.add(opacity)
+            }
+        }
+        sequences.add(baseSeqBuilder.build())
 
         // -- audio sequences ---------------------------------------------------
         // ALL audio — the main track's own clip audio included — travels in
@@ -431,23 +422,19 @@ object EdlToComposition {
         }
 
         val compositorSettings = CrossfadeCompositorSettings(
-            windowsByInputIndex = transitionWindows,
-            overlayTrackSettingsByInputIndex = overlaySettingsByIndex,
-            animatedOverlayAlphaByInputIndex = animatedOverlayAlphaByIndex,
+            opacityByInputIndex = opacities,
             outputSize = Size(edl.output.resolutionWidth, edl.output.resolutionHeight),
         )
 
-        // `nextIndex` ended as the count of VIDEO-producing sequences (index 0
-        // is the base track; each cross-fade window and each PiP overlay clip
-        // added one more). Media3 builds a SingleInputVideoGraph when there is
-        // only one of them, and that graph throws
+        // Media3 builds a SingleInputVideoGraph when there is
+        // only one sequence with a picture, and that graph throws
         // "SingleInputVideoGraph does not use VideoCompositor, and therefore
         // cannot apply VideoCompositorSettings" from its constructor — so a
         // plain project with no transition and no overlay clip could never
         // export at all (caught on the emulator; the audio-only sequences
-        // appended after this counter do not make the graph multi-input).
+        // do not make the graph multi-input).
         val builder = Composition.Builder(sequences)
-        if (nextIndex > 1) {
+        if (above.isNotEmpty()) {
             builder.setVideoCompositorSettings(compositorSettings)
         }
         return builder
@@ -495,7 +482,7 @@ object EdlToComposition {
         itemStartTicks: Long = clip.startTicks,
         /** The first part of the clip that a cross-fade sequence shows: this item starts after it. */
         fadeInTicks: Long = 0L,
-        /** False when the compositor owns this item's opacity (animated PiP). */
+        /** False when the compositor owns this item's opacity (a layer). */
         applyOpacity: Boolean = true,
     ): EditedMediaItem {
         if (clip.hasMasks) {

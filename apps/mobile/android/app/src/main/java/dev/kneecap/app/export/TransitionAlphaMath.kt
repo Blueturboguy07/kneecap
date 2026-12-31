@@ -13,14 +13,13 @@ package dev.kneecap.app.export
  * unit-tested without a GL context — see that file's doc comment.
  *
  * The compositing model (matches Media3's own `OverlaySettings.alphaScale` /
- * `DefaultVideoCompositor` semantics — index 0 is the opaque "primary"
- * background, every other registered index is alpha-blended on top of it
- * with the standard `src-over` operator: `out = overlay*alpha +
- * primary*(1-alpha)`):
+ * `DefaultVideoCompositor` semantics — the LAST index is the opaque
+ * background, every index before it is alpha-blended on top of it with the
+ * standard `src-over` operator: `out = overlay*alpha + base*(1-alpha)`):
  *
- *   base sequence (index 0): every main-track clip, hard-cut, in order —
+ *   base sequence (last index): every main-track clip, hard-cut, in order —
  *     this is the "no transitions" render and is ALWAYS fully opaque.
- *   one short overlay sequence per transition (index 1..N): just the head
+ *   one overlay sequence per transition (above the base): just the head
  *     of the INCOMING clip, trimmed to the transition's duration, positioned
  *     (via a leading gap) so it plays exactly across the transition window,
  *     with `alphaScale` ramping 0 -> 1 linearly across that window.
