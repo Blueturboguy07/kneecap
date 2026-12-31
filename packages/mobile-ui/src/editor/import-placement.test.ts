@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 /** The person picks films of these lengths with "+". */
-async function pickFilms(lengths: number[], { lost }: { lost?: number } = {}) {
+async function pickFilms({ lengths, lost }: { lengths: number[]; lost?: number }) {
 	bridge.pickMedia = async () =>
 		lengths.map((seconds) => ({
 			id: `film-${seconds}`,
@@ -99,7 +99,7 @@ function putLineAt(seconds: number) {
 // one got a place on the main track. Each other film became a full-size layer on top, so the phone
 // decoded and drew all of them for each frame.
 test("films picked together go one after the other on the main track", async () => {
-	expect(await pickFilms([2, 3, 4])).toEqual([
+	expect(await pickFilms({ lengths: [2, 3, 4] })).toEqual([
 		[0, 2],
 		[2, 3],
 		[5, 4],
@@ -109,7 +109,7 @@ test("films picked together go one after the other on the main track", async () 
 // The first clip of an empty main track goes to 0:00, also when the playhead is later.
 test("films picked together leave no black gap when the playhead is not at 0:00", async () => {
 	putLineAt(3);
-	expect(await pickFilms([2, 3, 4])).toEqual([
+	expect(await pickFilms({ lengths: [2, 3, 4] })).toEqual([
 		[0, 2],
 		[2, 3],
 		[5, 4],
@@ -125,30 +125,30 @@ test.each<[string, number, number[]]>([
 	["on a cut", 5, [2, 3, 6, 7, 4]],
 	["at the end", 9, [2, 3, 4, 6, 7]],
 ])("films of + go to the nearest cut of the main row: the line is %s", async (_, line, lengths) => {
-	await pickFilms([2, 3, 4]);
+	await pickFilms({ lengths: [2, 3, 4] });
 	putLineAt(line);
 	let start = 0;
-	expect(await pickFilms([6, 7])).toEqual(lengths.map((length) => [(start += length) - length, length]));
+	expect(await pickFilms({ lengths: [6, 7] })).toEqual(lengths.map((length) => [(start += length) - length, length]));
 });
 
 test("transitions make the project shorter: at its end the film still goes to the end of the row", async () => {
 	const editor = EditorCore.getInstance();
-	await pickFilms([2, 2, 2, 2]);
+	await pickFilms({ lengths: [2, 2, 2, 2] });
 	const [{ id: afterElementId }] = editor.scenes.getActiveScene().tracks.main.elements;
 	setMainTrackTransition({ editor, afterElementId, kind: "fade", durationSec: 1, applyToAll: true });
 	const end = Number(editor.timeline.getTotalDuration()) / SECOND;
 	expect(end).toBeLessThan(6);
 	putLineAt(end);
-	expect((await pickFilms([5])).at(-1)).toEqual([8, 5]);
+	expect((await pickFilms({ lengths: [5] })).at(-1)).toEqual([8, 5]);
 });
 
 test("a text stays at its time, and one Undo takes the whole import back", async () => {
 	const editor = EditorCore.getInstance();
-	await pickFilms([2, 3]);
+	await pickFilms({ lengths: [2, 3] });
 	putLineAt(2);
 	insertTextElement({ editor, content: "Hello" });
 	const before = editor.scenes.getActiveScene().tracks;
-	expect(await pickFilms([6, 7])).toEqual([[0, 2], [2, 6], [8, 7], [15, 3]]);
+	expect(await pickFilms({ lengths: [6, 7] })).toEqual([[0, 2], [2, 6], [8, 7], [15, 3]]);
 	expect(editor.scenes.getActiveScene().tracks.overlay).toEqual(before.overlay);
 	editor.command.undo();
 	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
@@ -159,9 +159,9 @@ test("a text stays at its time, and one Undo takes the whole import back", async
 });
 
 test("a film that the phone could not store leaves no black hole in the row", async () => {
-	await pickFilms([2, 3]);
+	await pickFilms({ lengths: [2, 3] });
 	putLineAt(2);
-	await pickFilms([6, 7], { lost: 6 });
+	await pickFilms({ lengths: [6, 7], lost: 6 });
 	await new Promise((resolve) => setTimeout(resolve, 1));
 	expect(mainRow()).toEqual([[0, 2], [2, 7], [9, 3]]);
 });
