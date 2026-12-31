@@ -45,3 +45,16 @@ test("an empty New project stays wide until its first film comes in", async () =
 	await editor.project.createNewProject({ name: "Project 1" });
 	expect(editor.project.getActive().settings.canvasSize).toEqual({ width: 1920, height: 1080 });
 });
+
+test("Add text is big enough to read when the text on top is tiny, and a wide project keeps the usual size", async () => {
+	const editor = EditorCore.getInstance();
+	const sizes = () => editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => track.elements.map((e) => e.params.fontSize));
+	await createTextProject({ editor, name: "Project 1" });
+	insertTextElement({ editor, content: "small", fontSize: 2 });
+	insertTextElement({ editor, content: "New text" });
+	expect(sizes()).toEqual([5, 2, 5]);
+	await editor.project.createNewProject({ name: "Project 2" });
+	insertTextElement({ editor, content: "small", fontSize: 8 });
+	insertTextElement({ editor, content: "New text" });
+	expect(sizes()).toEqual([15, 8]);
+});

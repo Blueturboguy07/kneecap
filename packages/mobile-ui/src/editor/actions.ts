@@ -801,6 +801,10 @@ export function toggleEffectEnabled({
 
 // ---------------------------------- Text ------------------------------------
 
+/** The size of a text goes with the height of the video: in a 9:16 video about 20 letters fit the width at 5, at the usual
+ *  15 only 6. */
+const TALL_TEXT_SIZE = 5;
+
 export function insertTextElement({
 	editor,
 	content,
@@ -814,21 +818,21 @@ export function insertTextElement({
 		raw: { params: { content, ...(fontSize && { fontSize }) } },
 		startTime: editor.playback.getCurrentTime(),
 	});
-	// Not bigger than the text on top: "Add text" after "Start with text" fits the width too.
+	// In a tall video not bigger than the text on top: "Add text" after "Start with text" fits the width too.
+	const { canvasSize } = editor.project.getActive().settings;
 	const [top] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "text" ? track.elements : []));
-	const topSize = Number(top?.params.fontSize);
-	if (topSize < Number(create.params.fontSize)) create.params.fontSize = topSize;
+	const topSize = Math.max(TALL_TEXT_SIZE, Number(top?.params.fontSize));
+	if (canvasSize.height > canvasSize.width && topSize < Number(create.params.fontSize)) create.params.fontSize = topSize;
 	const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "text" } });
 	editor.command.execute({ command });
 	const trackId = command.getTrackId();
 	return trackId ? { trackId, elementId: command.getElementId() } : null;
 }
 
-/** "Start with text": a project without a photo or film, tall for a phone. It has one text, 5 seconds, on black. The size
- *  of a text goes with the height of the video: at 5 about 20 letters fit the width, at the usual 15 only 6. */
+/** "Start with text": a project without a photo or film, tall for a phone. It has one text, 5 seconds, on black. */
 export async function createTextProject({ editor, name }: { editor: EditorCore; name: string }): Promise<void> {
 	await editor.project.createNewProject({ name, canvasSize: { width: 1080, height: 1920 } });
-	insertTextElement({ editor, content: "Your text", fontSize: 5 });
+	insertTextElement({ editor, content: "Your text", fontSize: TALL_TEXT_SIZE });
 }
 
 // ----------------------------- Media import ---------------------------------
