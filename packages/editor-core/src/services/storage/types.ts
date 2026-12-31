@@ -88,7 +88,6 @@ export interface StorageConfig {
 	projectsDb: string;
 	mediaDb: string;
 	savedSoundsDb: string;
-	version: number;
 }
 
 // TypeScript type augmentation to add async iterator methods to FileSystemDirectoryHandle

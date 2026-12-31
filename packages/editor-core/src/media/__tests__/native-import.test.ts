@@ -262,6 +262,89 @@ describe("importMediaFromNative", () => {
 		expect(result.imported[0]?.name).toBe("ok1.mp4");
 	});
 
+	// Report 7f9908ca: the app showed nothing when an import failed.
+	const failedPick = (reason?: string): Partial<NativeMediaSource> => ({
+		async pickMedia({ onProgress }) {
+			onProgress?.({ index: 0, total: 1, stage: "error", fraction: 1, error: "PHPhotosErrorDomain 3164", reason });
+			return [];
+		},
+	});
+
+	test("a photo that cannot be loaded: the person gets the reason in plain words", async () => {
+		const shown: string[] = [];
+		const run = (source: Partial<NativeMediaSource>) =>
+			importMediaFromNative({
+				editor: EditorCore.getInstance(),
+				projectId: "p1",
+				source: fakeSource(source),
+				kinds: ["video", "image"],
+				allowMultiple: true,
+				onFault: (text) => shown.push(text),
+			});
+		await run(failedPick("cloud"));
+		await run(failedPick("space"));
+		await run(failedPick());
+		expect(shown).toEqual([
+			"The photo or video was not imported. It is in iCloud, and this phone could not download it. Check your internet connection, then try again.",
+			"The photo or video was not imported. This phone does not have enough free space. Make some space, then try again.",
+			"The photo or video was not imported. If it is in the cloud, check your internet connection. Check also that this phone has free space. Then try again. (PHPhotosErrorDomain 3164)",
+		]);
+	});
+
+	test("a film that cannot be prepared: one message for the whole batch, and the good film comes in", async () => {
+		const shown: string[] = [];
+		const result = await importMediaFromNative({
+			editor: EditorCore.getInstance(),
+			projectId: "p1",
+			source: fakeSource({
+				async pickMedia({ onProgress }) {
+					onProgress?.({ index: 0, total: 3, stage: "error", fraction: 1, error: "x", reason: "cloud" });
+					return [makeHandle("bad"), makeHandle("good")];
+				},
+				async *generateProxy({ handle: h }) {
+					yield h.id === "bad"
+						? { assetId: h.id, stage: "error", fraction: 1, error: "AVFoundationErrorDomain -11807", reason: "space" }
+						: { assetId: h.id, stage: "done", fraction: 1, proxyUri: `/sandbox/Proxies/${h.id}.mp4` };
+				},
+			}),
+			kinds: ["video"],
+			allowMultiple: true,
+			onFault: (text) => shown.push(text),
+		});
+		expect(result.imported).toHaveLength(1);
+		expect(shown[0]).toStartWith("2 of 3 items were not imported. ");
+	});
+
+	test("a photo that the app cannot store: the person reads it, the clip does not only go away", async () => {
+		const shown: string[] = [];
+		const editor = EditorCore.getInstance();
+		await importMediaFromNative({
+			editor,
+			projectId: "p1",
+			source: fakeSource({ pickMedia: async () => [{ ...makeHandle("photo"), kind: "image" }] }),
+			kinds: ["video", "image"],
+			allowMultiple: true,
+			onFault: (text) => shown.push(text),
+		});
+		await Bun.sleep(5); // `bun test` has no file store, so the save fails
+		expect(editor.media.getAssets()).toHaveLength(0);
+		expect(shown).toHaveLength(1);
+		expect(shown[0]).toStartWith("The photo or video was not imported. ");
+	});
+
+	test("a cancel shows nothing", async () => {
+		const shown: string[] = [];
+		await importMediaFromNative({
+			editor: EditorCore.getInstance(),
+			projectId: "p1",
+			source: fakeSource(),
+			kinds: ["video"],
+			allowMultiple: true,
+			onFault: (text) => shown.push(text),
+		});
+		expect(shown).toEqual([]);
+	});
+
 	test("multiple successful imports each get distinct MediaAsset ids", async () => {
 		const editor = EditorCore.getInstance();
 		const h1 = makeHandle("m1");

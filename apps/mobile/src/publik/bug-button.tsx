@@ -6,7 +6,12 @@ export function BugButton({ page }: { page: ReportPage }) {
 	const place = useRef<HTMLSpanElement>(null);
 	useEffect(() => {
 		visit(page);
-		return PublikReport.mount({ target: place.current });
+		// An error here must not close the page: the crash screen has this button too, and would close itself without an end.
+		try {
+			return PublikReport.mount({ target: place.current });
+		} catch (error) {
+			PublikReport.note(String(error));
+		}
 	}, [page]);
 	return <span ref={place} className="kc-bug" />;
 }

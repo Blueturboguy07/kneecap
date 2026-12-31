@@ -32,7 +32,9 @@
 		AE8275AD82BC77F03CA22B8E /* KeyframeEvaluator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C0C777E8F513C14A98B498 /* KeyframeEvaluator.swift */; };
 		DA2645C5A696F811B0F30D32 /* NativeBridgePlugin+Export.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26870475DC6164B19F87D7F6 /* NativeBridgePlugin+Export.swift */; };
 		E7853237CE3EE88834CC5DDA /* MediaProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9E4AF30061CAD06771641C2 /* MediaProbe.swift */; };
+		EAA9A16D6D45CE0F8AC1F318 /* ImportFault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F5C60B9D68F1E648F2029E /* ImportFault.swift */; };
 		EAA9A16D6D45CE0F8AC1F317 /* ProxyTranscoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F5C60B9D68F1E648F2029D /* ProxyTranscoder.swift */; };
+		EAA9A16D6D45CE0F8AC1F319 /* WriterFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F5C60B9D68F1E648F2029F /* WriterFeed.swift */; };
 		BB10AE10AE10AE10AE10AE10 /* NativeAudioPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA10AE10AE10AE10AE10AE10 /* NativeAudioPreview.swift */; };
 		BB31F0A1F0A1F0A1F0A1F0A1 /* fonts in Resources */ = {isa = PBXBuildFile; fileRef = AA31F0A1F0A1F0A1F0A1F0A1 /* fonts */; };
 		BB10AE11AE11AE11AE11AE11 /* AppleSpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA10AE11AE11AE11AE11AE11 /* AppleSpeechTranscriber.swift */; };
@@ -58,7 +60,9 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		5C29089217A122709B9713B2 /* NativeBridgePlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeBridgePlugin.swift; sourceTree = "<group>"; };
+		62F5C60B9D68F1E648F2029E /* ImportFault.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ImportFault.swift; sourceTree = "<group>"; };
 		62F5C60B9D68F1E648F2029D /* ProxyTranscoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ProxyTranscoder.swift; sourceTree = "<group>"; };
+		62F5C60B9D68F1E648F2029F /* WriterFeed.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WriterFeed.swift; sourceTree = "<group>"; };
 		AA10AE10AE10AE10AE10AE10 /* NativeAudioPreview.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeAudioPreview.swift; sourceTree = "<group>"; };
 		AA31F0A1F0A1F0A1F0A1F0A1 /* fonts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = fonts; sourceTree = "<group>"; };
 		AA10AE11AE11AE11AE11AE11 /* AppleSpeechTranscriber.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppleSpeechTranscriber.swift; sourceTree = "<group>"; };
@@ -142,7 +146,9 @@
 			isa = PBXGroup;
 			children = (
 				A9E4AF30061CAD06771641C2 /* MediaProbe.swift */,
+				62F5C60B9D68F1E648F2029E /* ImportFault.swift */,
 				62F5C60B9D68F1E648F2029D /* ProxyTranscoder.swift */,
+				62F5C60B9D68F1E648F2029F /* WriterFeed.swift */,
 				AA10AE10AE10AE10AE10AE10 /* NativeAudioPreview.swift */,
 				AA10AE11AE11AE11AE11AE11 /* AppleSpeechTranscriber.swift */,
 				73AFEFD04E3E867B0DA1B10A /* ThumbnailStripGenerator.swift */,
@@ -282,7 +288,9 @@
 				F4E28BDF2E5CF34A1EC39DC1 /* NativeBridgePlugin+Media.swift in Sources */,
 				DA2645C5A696F811B0F30D32 /* NativeBridgePlugin+Export.swift in Sources */,
 				E7853237CE3EE88834CC5DDA /* MediaProbe.swift in Sources */,
+				EAA9A16D6D45CE0F8AC1F318 /* ImportFault.swift in Sources */,
 				EAA9A16D6D45CE0F8AC1F317 /* ProxyTranscoder.swift in Sources */,
+				EAA9A16D6D45CE0F8AC1F319 /* WriterFeed.swift in Sources */,
 				BB10AE10AE10AE10AE10AE10 /* NativeAudioPreview.swift in Sources */,
 				BB10AE11AE11AE11AE11AE11 /* AppleSpeechTranscriber.swift in Sources */,
 				BB10AE12AE12AE12AE12AE12 /* NativeBridgePlugin+Transcribe.swift in Sources */,
@@ -439,7 +447,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = R5R3ZS54LV;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -448,7 +456,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.17;
+				MARKETING_VERSION = 1.0.18;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kneecap.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -463,7 +471,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				DEVELOPMENT_TEAM = R5R3ZS54LV;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_FILE = App/Info.plist;
@@ -472,7 +480,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.17;
+				MARKETING_VERSION = 1.0.18;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kneecap.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

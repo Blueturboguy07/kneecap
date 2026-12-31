@@ -5,6 +5,8 @@ import {
 	relativeMediaPathFromPlaybackUrl,
 	relativeMediaPathFromRawPath,
 } from "@/media/native-paths";
+import { importFaultText, type ImportFault } from "@/media/import-fault";
+import { storageService } from "@/services/storage/service";
 import type { MediaAsset, MediaType } from "@/media/types";
 
 /**
@@ -58,6 +60,8 @@ export interface NativeProxyProgress {
 	proxyHeight?: number;
 	thumbnailUris?: string[];
 	error?: string;
+	/** Why it failed, when the native side knows (media/import-fault.ts). */
+	reason?: string;
 }
 
 /** Structural subset of `@kneecap/native-bridge`'s `PickProgress`. */
@@ -67,6 +71,8 @@ export interface NativePickProgress {
 	stage: "loading" | "loaded" | "error";
 	fraction: number;
 	error?: string;
+	/** Why it failed, when the native side knows (media/import-fault.ts). */
+	reason?: string;
 }
 
 /** Structural subset of `@kneecap/native-bridge`'s `NativeBridge`. */
@@ -245,6 +251,9 @@ export interface ImportMediaFromNativeParams {
 	 * pick a video" report from the founder's device (2026-08-19).
 	 */
 	onProgress?: (progress: NativeImportProgress) => void;
+	/** One message in plain words when something of the pick did not come in. The toasts below
+	 *  go only to the console: no part of the app shows them (report 7f9908ca). */
+	onFault?: (text: string) => void;
 }
 
 export interface NativeImportFailure {
@@ -273,8 +282,14 @@ export async function importMediaFromNative({
 	allowMultiple,
 	proxySpec = { targetHeight: 540, shortGop: true },
 	onProgress,
+	onFault,
 }: ImportMediaFromNativeParams): Promise<ImportMediaFromNativeResult> {
-	let pickFailures = 0;
+	const faults: ImportFault[] = [];
+	const tellFaults = ({ total }: { total: number }) => {
+		if (faults.length > 0) {
+			onFault?.(importFaultText({ faults, total, isSound: kinds.every((kind) => kind === "audio") }));
+		}
+	};
 	const handles = await source.pickMedia({
 		kinds,
 		allowMultiple,
@@ -283,7 +298,7 @@ export async function importMediaFromNative({
 				// A dropped item must be VISIBLE — the silent version made an
 				// all-failed batch (e.g. iCloud originals with no network)
 				// indistinguishable from a user cancel (2026-08-19).
-				pickFailures++;
+				faults.push(pick);
 				toast.error({
 					message: `Couldn't load item ${pick.index + 1} of ${pick.total}`,
 					description: `${pick.error ?? "unknown error"} — if it's stored in iCloud, check your connection and try again`,
@@ -299,8 +314,10 @@ export async function importMediaFromNative({
 			});
 		},
 	});
-	if (handles.length === 0 && pickFailures > 0) {
+	const total = handles.length + faults.length;
+	if (handles.length === 0 && faults.length > 0) {
 		// Not a cancel: everything the user chose failed to load.
+		tellFaults({ total });
 		return { imported: [], failed: [] };
 	}
 
@@ -371,6 +388,7 @@ export async function importMediaFromNative({
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			failed.push({ handle, error: message });
+			faults.push({ error: message });
 			toast.error({
 				message: `Couldn't process "${handle.fileName}"`,
 				description: message,
@@ -381,6 +399,7 @@ export async function importMediaFromNative({
 		if (!finalProxy || finalProxy.stage === "error") {
 			const message = finalProxy?.error ?? "proxy generation produced no result";
 			failed.push({ handle, error: message });
+			faults.push({ error: message, reason: finalProxy?.reason });
 			toast.error({
 				message: `Couldn't process "${handle.fileName}"`,
 				description: message,
@@ -395,7 +414,16 @@ export async function importMediaFromNative({
 			mediaRoot,
 		});
 
-		const command = new AddMediaAssetCommand({ projectId, asset: assetInput });
+		const command = new AddMediaAssetCommand({
+			projectId,
+			asset: assetInput,
+			// The store answers after the clip shows; without a word the clip only went away again.
+			onSaveFailed: (error) => {
+				const isFull = storageService.isQuotaExceededError({ error });
+				faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
+				tellFaults({ total });
+			},
+		});
 		editor.command.execute({ command });
 
 		const createdId = command.getAssetId();
@@ -407,5 +435,6 @@ export async function importMediaFromNative({
 		}
 	}
 
+	tellFaults({ total });
 	return { imported, failed };
 }

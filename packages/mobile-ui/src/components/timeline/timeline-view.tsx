@@ -87,7 +87,7 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 	 *  See the follow effect below. */
 	playbackTimeSec?: number;
 	isPlaying?: boolean;
-	/** The white "+" square after the main track's last clip (add media). */
+	/** The white "+" square after the main track's last clip, or at the right edge of the screen (add media). */
 	onAddClip?: () => void;
 	/** The "+ Add audio" strip below the main track; hidden when the project
 	 *  already has an audio track. */
@@ -682,6 +682,18 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 				pixelsPerSecond,
 			})
 		: 0;
+	// The distance of the sticky "+" from the right edge of the screen. It never covers a trim handle (12 px to each
+	// side of the edge) of the selected clip: when a handle shows there, the "+" is left of it.
+	const selectedMainClip = mainTrack?.clips.find((clip) => clip.id === selectedClipId);
+	const addClipRightPx = (
+		selectedMainClip
+			? [selectedMainClip.startSec + selectedMainClip.durationSec, selectedMainClip.startSec]
+			: []
+	).reduce((rightPx, timeSec) => {
+		const handleRightPx =
+			(viewportWidthPx || 0) - (edgePaddingPx + timeToPixels({ timeSec, pixelsPerSecond }) - scrollLeft);
+		return handleRightPx > rightPx - 20 && handleRightPx < rightPx + 56 ? handleRightPx + 14 : rightPx;
+	}, 8);
 	const openTransitionNeighbors = useMemo(() => {
 		if (!openTransitionAfterClipId || !mainTrack) return null;
 		const index = mainTrack.clips.findIndex((c) => c.id === openTransitionAfterClipId);
@@ -767,18 +779,6 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 							{leadingChips}
 						</div>
 					)}
-					{onAddClip && (
-						<button
-							type="button"
-							className="cc-timeline__add-clip"
-							style={{ left: edgePaddingPx + mainTrackEndPx + 8 }}
-							onPointerDown={(event) => event.stopPropagation()}
-							onClick={onAddClip}
-							aria-label="Add clip"
-						>
-							+
-						</button>
-					)}
 					{(onQuickAddAudio || onQuickAddText) && (
 						<div
 							className="cc-timeline__quick-add"
@@ -860,6 +860,27 @@ export const TimelineView = forwardRef<TimelineViewHandle, {
 							}
 						/>
 					))}
+					{/* The lane ends after the last clip. The button in it is sticky: with a longer clip it
+					    stays at the right edge of the screen (report 7f9908ca: after the first 3 s photo no
+					    way to add another one was on a 375 px screen). It comes after the tracks, so it lies above
+					    the squares between the clips. */}
+					{onAddClip && (
+						<div
+							className="cc-timeline__add-clip-lane"
+							style={{ left: edgePaddingPx, width: `calc(${mainTrackEndPx + 8}px + var(--cc-track-height))` }}
+						>
+							<button
+								type="button"
+								className="cc-timeline__add-clip"
+								style={{ right: addClipRightPx }}
+								onPointerDown={(event) => event.stopPropagation()}
+								onClick={onAddClip}
+								aria-label="Add clip"
+							>
+								+
+							</button>
+						</div>
+					)}
 					{showAddAudio && onAddAudio && (
 						<button
 							type="button"

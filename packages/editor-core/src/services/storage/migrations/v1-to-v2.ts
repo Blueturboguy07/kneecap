@@ -124,7 +124,6 @@ async function loadLegacyTracksForScene({
 	const adapter = new IndexedDBAdapter<LegacyTimelineData>({
 		dbName: sceneDbName,
 		storeName: "timeline",
-		version: 1,
 	});
 
 	let data = await adapter.get("timeline");
@@ -133,7 +132,6 @@ async function loadLegacyTracksForScene({
 		const projectAdapter = new IndexedDBAdapter<LegacyTimelineData>({
 			dbName: projectDbName,
 			storeName: "timeline",
-			version: 1,
 		});
 		data = await projectAdapter.get("timeline");
 	}
@@ -160,7 +158,6 @@ async function loadMediaTypesById({
 	const mediaMetadataAdapter = new IndexedDBAdapter<MediaAssetData>({
 		dbName: `video-editor-media-${projectId}`,
 		storeName: "media-metadata",
-		version: 1,
 	});
 
 	const mediaEntries = await Promise.all(

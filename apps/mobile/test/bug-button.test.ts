@@ -71,6 +71,19 @@ describe("Report a Bug", () => {
 		expect(set).toEqual({ "--pr-pan": "265px", "--pr-keys": "111px" });
 	});
 
+	it("a phone that cannot draw for a moment does not lose the page", () => {
+		// iOS 18, first start: the color check got an error from its canvas. The page closed, and the crash screen with the same button too: all black.
+		const code = /function light\(color\) \{([\s\S]*?)\n  \}\n/.exec(read(APP + "publik/publik-report.js"))?.[1] ?? "";
+		const light = new Function("color", "el", `let probe; ${code}`);
+		const broken = () => { throw new Error("no canvas"); };
+		expect(light("rgb(255, 255, 255)", broken)).toBeCloseTo(255);
+		expect(light("rgba(10, 10, 10, 0.9)", broken)).toBeCloseTo(10);
+		expect(light("rgba(0, 0, 0, 0)", broken)).toBeNull();
+		expect(light("oklch(0.7 0.1 200)", broken)).toBeNull();
+		expect(light("color(srgb 1 1 1)", () => ({ getContext: () => null }))).toBeNull();
+		expect(read(APP + "publik/bug-button.tsx")).toMatch(/try \{\s*return PublikReport\.mount\(/);
+	});
+
 	it("names of files, folders and projects do not go into a report", () => {
 		expect(PublikReport.clean('Export failed: could not write /var/mobile/Containers/Data/Trip to Rome.mp4')).not.toMatch(/Rome|var/);
 		expect(PublikReport.clean('No project "Anna and Tom" at file:///private/var/a/IMG_0042.MOV')).not.toMatch(/Anna|IMG/);

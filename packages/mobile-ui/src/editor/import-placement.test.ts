@@ -76,7 +76,7 @@ async function pickThreeFilms() {
 	// A test has no storage: the failed save of each film would take its clip off the timeline again.
 	spyOn(editor.timeline, "deleteElements").mockImplementation(() => {});
 	spyOn(console, "error").mockImplementation(() => {});
-	expect(await importAndPlaceMedia({ editor })).toBe(3);
+	expect(await importAndPlaceMedia({ editor, onFault: () => {} })).toBe(3);
 	const { main, overlay } = editor.scenes.getActiveScene().tracks;
 	expect(overlay).toHaveLength(0);
 	return main.elements.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND]);
