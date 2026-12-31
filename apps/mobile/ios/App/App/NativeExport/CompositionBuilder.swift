@@ -401,8 +401,12 @@ public enum CompositionBuilder {
 				throw CompositionBuilderError.noMainTrack
 			}
 			let fillerDuration = try await filler.load(.duration)
+			// A transition lays two photos over each other for its length: one filler is enough for both.
+			// A second one pushes the lane past the last instruction (-11841, no export).
+			var laneEnd = CMTime.zero
 			for range in pacerRanges.sorted(by: { $0.start < $1.start }) {
-				var cursor = range.start
+				var cursor = CMTimeMaximum(range.start, laneEnd)
+				laneEnd = CMTimeMaximum(laneEnd, range.end)
 				while cursor < range.end {
 					let chunk = CMTimeMinimum(fillerDuration, CMTimeSubtract(range.end, cursor))
 					guard chunk > .zero else { break }
