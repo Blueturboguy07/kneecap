@@ -34,9 +34,9 @@ import { getNativeBridge } from "@kneecap/native-bridge";
 import { loadFontAtlas, loadFonts } from "@kneecap/editor-core/fonts/local-fonts";
 import { useEditor } from "@kneecap/editor-core/react";
 import {
+	createTextProject,
 	EditorShell,
 	ensurePreviewGpu,
-	insertTextElement,
 	loadPickedMedia,
 	onShownError,
 	placeLoadedMedia,
@@ -270,10 +270,9 @@ function HomeScreen({
 		onOpenEditor({ isNew: true });
 	};
 
-	/** A project without a photo or film: one text, 5 seconds, on black. */
+	/** A project without a photo or film: one text on black. */
 	const startWithText = async () => {
-		await editor.project.createNewProject({ name: nextProjectName(projects.map((p) => p.name)) });
-		insertTextElement({ editor, content: "Your text" });
+		await createTextProject({ editor, name: nextProjectName(projects.map((p) => p.name)) });
 		onOpenEditor({ isNew: true, typeText: true });
 	};
 

@@ -33,7 +33,7 @@ describe("import from Photos on the iPhone", () => {
 	test("Start with text makes a project without a photo or film and opens its text for typing", () => {
 		const app = read("apps/mobile/src/app/app-root.tsx");
 		const body = app.split("const startWithText = async () => {")[1]?.split("\n	};")[0] ?? "";
-		const order = ["createNewProject(", 'insertTextElement({ editor, content: "Your text" })', "onOpenEditor({ isNew: true, typeText: true })"];
+		const order = ["createTextProject(", "onOpenEditor({ isNew: true, typeText: true })"];
 		const places = order.map((word) => body.indexOf(word));
 		expect(places).not.toContain(-1);
 		expect(places).toEqual([...places].sort((a, b) => a - b));
