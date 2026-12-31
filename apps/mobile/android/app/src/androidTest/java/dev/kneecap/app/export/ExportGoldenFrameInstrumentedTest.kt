@@ -297,6 +297,42 @@ class ExportGoldenFrameInstrumentedTest {
         assertFrameDecodesNonBlack(done.outputFile, atUs = 1_000_000L)
     }
 
+    /** "Start with text": no photo and no film, one title on black. */
+    @Test
+    fun exports_a_project_with_only_text() {
+        val fixture = buildFixtureEdl()
+        val edl = fixture.copy(
+            assets = emptyList(),
+            transitions = emptyList(),
+            tracks = fixture.tracks.map { if (it.kind == EdlTrackKind.MAIN) it.copy(clips = emptyList()) else it },
+        )
+        val latch = CountDownLatch(1)
+        var terminal: Media3Exporter.Event? = null
+        Media3Exporter.start(context, edl, outputFile) { event ->
+            if (event is Media3Exporter.Event.Done || event is Media3Exporter.Event.Error) {
+                terminal = event
+                latch.countDown()
+            }
+        }
+        assertTrue("export did not end within 120 s", latch.await(120, TimeUnit.SECONDS))
+        assertTrue("expected the export to succeed, got: $terminal", terminal is Media3Exporter.Event.Done)
+
+        val probed = MediaProbe.probe(outputFile, mimeTypeHint = "video/mp4")
+        assertTrue("expected 2 s, was ${probed.durationMicros} us", Math.abs(probed.durationMicros - 2_000_000L) < 300_000L)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(outputFile.absolutePath)
+            val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST)!!
+            assertEquals(320 to 240, frame.width to frame.height)
+            val colors = (0 until 240).flatMap { y -> (0 until 320).map { x -> frame.getPixel(x, y) } }
+            val lit = colors.count { android.graphics.Color.green(it) > 90 }
+            assertTrue("the title is on the picture, $lit pixels", lit in 50..20_000)
+            assertTrue("the corner is black", android.graphics.Color.green(frame.getPixel(4, 4)) < 30)
+        } finally {
+            retriever.release()
+        }
+    }
+
     private fun assertFrameDecodesNonBlack(file: File, atUs: Long) {
         val retriever = MediaMetadataRetriever()
         try {

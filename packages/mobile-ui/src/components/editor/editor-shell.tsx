@@ -95,6 +95,8 @@ interface EditorShellProps {
 	topBarExtra?: ReactNode;
 	/** Why something of the first pick ("New project") did not come in. */
 	importFault?: string | null;
+	/** "Start with text": the Text panel is open, and the words of the selected text are marked for typing. */
+	typeText?: boolean;
 }
 
 /** Selected-clip actions, mobile-editor style: the frequent verbs live DIRECTLY
@@ -232,10 +234,11 @@ const BACKGROUND_PRESETS = ["#000000", "#FFFFFF", "#101010", "#1E3A5F", "#4A1942
  * only the dev harness — see `bootstrap`/`onBack` above for the two knobs
  * that made that possible without forking the component.
  */
-export function EditorShell({ className, onBack, bootstrap, topBarExtra, importFault }: EditorShellProps) {
+export function EditorShell({ className, onBack, bootstrap, topBarExtra, importFault, typeText = false }: EditorShellProps) {
 	const editor = useLiveEditor();
 	const [ready, setReady] = useState(false);
-	const [activeSheet, setActiveSheet] = useState<SheetId | null>(null);
+	const [activeSheet, setActiveSheet] = useState<SheetId | null>(typeText ? "text" : null);
+	const [typeAtOnce, setTypeAtOnce] = useState(typeText);
 	/**
 	 * Fullscreen preview is an IN-APP expansion, not the Fullscreen API.
 	 * `Element.requestFullscreen` is unimplemented in WKWebView for anything
@@ -385,7 +388,10 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 		return `${formatKeyframeTime(keyframeState.segmentTime)} → ${formatKeyframeTime(next)}`;
 	})();
 
-	const closeSheet = () => setActiveSheet(null);
+	const closeSheet = () => {
+		setActiveSheet(null);
+		setTypeAtOnce(false); // later "Edit text" does not mark the words
+	};
 	/** The clip-tools bar (SubToolbar) shows while a clip is selected. Blind test round 3,
 	 *  item 8: `cc-editor-shell--clip-tools` makes the bar take its height from the
 	 *  preview, not from the timeline (components.css), so the timeline keeps its height
@@ -603,6 +609,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 					editor={editor}
 					elementRef={selectedElement?.type === "text" ? selectedRef : null}
 					element={selectedElement?.type === "text" ? selectedElement : null}
+					typeAtOnce={typeAtOnce}
 					onClose={closeSheet}
 					onAddText={() => {
 						const ref = insertTextElement({ editor, content: "New text" });

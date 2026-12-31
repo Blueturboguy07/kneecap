@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Plus } from "lucide-react";
 import { CC_ICON_STROKE } from "../../tokens";
 import { PanelSheet } from "../panel-sheet";
@@ -17,6 +18,8 @@ interface TextPanelProps {
 	editor: EditorCore;
 	elementRef: ElementRef | null;
 	element: TextElement | null;
+	/** The panel opens with the keyboard, and the first letter takes the place of the words. */
+	typeAtOnce?: boolean;
 	onClose: () => void;
 	onAddText: () => void;
 }
@@ -30,7 +33,13 @@ interface TextPanelProps {
  * (today: just Inter) — see local-fonts.ts's own header for why a wider
  * bundled OFL set is still a follow-up, not fabricated as done here.
  */
-export function TextPanel({ editor, elementRef, element, onClose, onAddText }: TextPanelProps) {
+export function TextPanel({ editor, elementRef, element, typeAtOnce = false, onClose, onAddText }: TextPanelProps) {
+	const words = useRef<HTMLTextAreaElement>(null);
+	useEffect(() => {
+		if (typeAtOnce) words.current?.select();
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- only when the panel opens
+	}, []);
+
 	const fonts = getLocallyAvailableFonts();
 	const fontFamily = element && typeof element.params.fontFamily === "string" ? element.params.fontFamily : fonts[0];
 	const fontSize = element && typeof element.params.fontSize === "number" ? element.params.fontSize : 32;
@@ -65,6 +74,7 @@ export function TextPanel({ editor, elementRef, element, onClose, onAddText }: T
 							<span className="cc-param-row__label">Text</span>
 						</div>
 						<textarea
+							ref={words}
 							className="cc-text-content-input"
 							rows={2}
 							value={content}

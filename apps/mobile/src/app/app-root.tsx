@@ -36,6 +36,7 @@ import { useEditor } from "@kneecap/editor-core/react";
 import {
 	EditorShell,
 	ensurePreviewGpu,
+	insertTextElement,
 	loadPickedMedia,
 	onShownError,
 	placeLoadedMedia,
@@ -102,6 +103,8 @@ function App() {
 	const [editorError, setEditorError] = useState<string | null>(null);
 	/** Shown in the editor when a part of the pick of "New project" did not come in. */
 	const [importFault, setImportFault] = useState<string | null>(null);
+	/** "Start with text": the editor opens with the text of the new project ready to type. */
+	const [typeText, setTypeText] = useState(false);
 	/** True from the first close tap until Home shows: a second tap does nothing. */
 	const closingRef = useRef(false);
 	/** The open project had an element (or its state was not known) when the editor
@@ -145,6 +148,7 @@ function App() {
 				<EditorShell
 					bootstrap={NOOP_BOOTSTRAP}
 					importFault={importFault}
+					typeText={typeText}
 					topBarExtra={<BugButton page="Editor" />}
 					onBack={() => {
 						if (closingRef.current) return;
@@ -174,10 +178,11 @@ function App() {
 		<HomeScreen
 			initialError={editorError}
 			onImportFault={setImportFault}
-			onOpenEditor={({ isNew }) => {
+			onOpenEditor={({ isNew, typeText = false }) => {
 				// The project is loaded now (HomeScreen's run awaits the task first).
 				hadContentAtOpenRef.current = !isNew && projectHasElements({ editor: EditorCore.getInstance() }) !== false;
 				setEditorError(null);
+				setTypeText(typeText);
 				setScreen({ name: "editor" });
 			}}
 			onOpenSettings={() => setScreen({ name: "settings" })}
@@ -193,7 +198,7 @@ function HomeScreen({
 }: {
 	initialError: string | null;
 	onImportFault: (text: string) => void;
-	onOpenEditor: (opened: { isNew: boolean }) => void;
+	onOpenEditor: (opened: { isNew: boolean; typeText?: boolean }) => void;
 	onOpenSettings: () => void;
 }) {
 	const editor = useEditor();
@@ -265,6 +270,13 @@ function HomeScreen({
 		onOpenEditor({ isNew: true });
 	};
 
+	/** A project without a photo or film: one text, 5 seconds, on black. */
+	const startWithText = async () => {
+		await editor.project.createNewProject({ name: nextProjectName(projects.map((p) => p.name)) });
+		insertTextElement({ editor, content: "Your text" });
+		onOpenEditor({ isNew: true, typeText: true });
+	};
+
 	return (
 		<div className="kc-home" data-kneecap-theme="kneecap-mobile">
 			<header className="kc-home__header">
@@ -289,6 +301,14 @@ function HomeScreen({
 					</button>
 				</div>
 			</header>
+			<button
+				type="button"
+				className="kc-home__text-start"
+				disabled={busy}
+				onClick={() => void run(startWithText, { open: false })}
+			>
+				Start with text
+			</button>
 			{error && <p className="kc-home__error">{error}</p>}
 			<UpdateCard />
 			{projects.length === 0 && !listLoaded ? (

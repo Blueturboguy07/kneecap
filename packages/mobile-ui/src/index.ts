@@ -54,6 +54,7 @@ export { EditorShell } from "./components/editor/editor-shell";
 export {
 	toEdlMediaAssets,
 	buildNativeEdlAssetResolver,
+	insertTextElement,
 	loadPickedMedia,
 	placeLoadedMedia,
 } from "./editor/actions";
