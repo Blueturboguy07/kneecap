@@ -339,6 +339,13 @@ export interface NativeBridge {
 	/** Measured RMS of the native mix output (autotest signal assertion). */
 	audioLevel(): Promise<number>;
 	pickMedia(opts: PickMediaOptions): Promise<MediaHandle[]>;
+	/** Stops the import that runs now: `pickMedia` then answers `[]`, `generateProxy` ends with the stage "error".
+	 *  This and the next two exist only on the iPhone. */
+	cancelImport?(): Promise<void>;
+	/** The ids of all imports that have a file in the media custody. */
+	listMedia?(): Promise<string[]>;
+	/** Removes the copy, the proxy and the thumbnails of these imports. Answers the bytes. */
+	removeMedia?(params: { ids: string[] }): Promise<number>;
 	// `AsyncGenerator`, not the plan sketch's `AsyncIterable`: every
 	// implementation IS an async generator function, and callers (including
 	// this package's own tests) need `.next()` on the returned object, which

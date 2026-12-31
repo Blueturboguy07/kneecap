@@ -209,6 +209,9 @@ interface NativeBridgePluginSpec {
 	 * `{accepted:true}`, Android `{assetId}`) and nothing on this side reads
 	 * either, so the ack is deliberately typed `unknown` rather than
 	 * over-specified into a lie. */
+	cancelImport(): Promise<unknown>;
+	listMedia(): Promise<{ ids: string[] }>;
+	removeMedia(params: { ids: string[] }): Promise<{ bytes: number }>;
 	generateProxy(params: {
 		handle: WireMediaHandle;
 		spec: ProxySpec;
@@ -448,6 +451,12 @@ export function createCapacitorBridge({
 		platform,
 		toPlaybackUri,
 
+		...(platform === "ios" && {
+			cancelImport: async () => void (await plugin.cancelImport()),
+			listMedia: async () => (await plugin.listMedia()).ids,
+			removeMedia: async ({ ids }: { ids: string[] }) => (await plugin.removeMedia({ ids })).bytes,
+		}),
+
 		async getMediaRoot(): Promise<string | null> {
 			try {
 				const { root } = await plugin.getMediaRoot();
@@ -513,7 +522,10 @@ export function createCapacitorBridge({
 				});
 				return handles.map(fromWireMediaHandle);
 			} catch (err) {
-				throw toNativeBridgeError({ err, method: "pickMedia" });
+				const error = toNativeBridgeError({ err, method: "pickMedia" });
+				// Android says "cancelled" with an error, the iPhone with an empty list.
+				if (error.code === "USER_CANCELLED") return [];
+				throw error;
 			} finally {
 				await progressListener?.remove();
 			}

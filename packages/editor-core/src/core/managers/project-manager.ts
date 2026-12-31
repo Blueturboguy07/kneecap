@@ -115,6 +115,8 @@ export class ProjectManager {
 		this.notify();
 
 		this.editor.media.clearAllAssets();
+		// Undo never goes on with the steps of the project that was open before.
+		this.editor.command.clear();
 		this.editor.scenes.initializeScenes({
 			scenes: newProject.scenes,
 			currentSceneId: newProject.currentSceneId,
@@ -141,6 +143,7 @@ export class ProjectManager {
 		await this.ensureStorageMigrations();
 		this.editor.media.clearAllAssets();
 		this.editor.scenes.clearScenes();
+		this.editor.command.clear();
 
 		try {
 			const result = await storageService.loadProject({ id });

@@ -322,10 +322,10 @@ describe("createCapacitorBridge (injected fake plugin — DI seam for full orche
 		expect(Number.isInteger(handle.durationMicros)).toBe(true);
 	});
 
-	test("pickMedia preserves a native error's code (e.g. USER_CANCELLED) rather than flattening to IO_ERROR", async () => {
+	test("pickMedia preserves a native error's code (e.g. PERMISSION_DENIED) rather than flattening to IO_ERROR", async () => {
 		const plugin = fakePlugin({
 			pickMedia: mock(async () => {
-				throw { code: "USER_CANCELLED", message: "User cancelled media selection" };
+				throw { code: "PERMISSION_DENIED", message: "Camera permission denied" };
 			}),
 		});
 		const bridge = createCapacitorBridge({ plugin: plugin as never });
@@ -336,11 +336,21 @@ describe("createCapacitorBridge (injected fake plugin — DI seam for full orche
 			caught = e;
 		}
 		expect(caught).toBeInstanceOf(NativeBridgeError);
-		expect((caught as NativeBridgeError).code).toBe("USER_CANCELLED");
+		expect((caught as NativeBridgeError).code).toBe("PERMISSION_DENIED");
 		expect((caught as NativeBridgeError).message).toBe(
-			"User cancelled media selection",
+			"Camera permission denied",
 		);
 	});
+	test("pickMedia: Cancel in the picker of Android is an empty pick, not an error", async () => {
+		const plugin = fakePlugin({
+			pickMedia: mock(async () => {
+				throw { code: "USER_CANCELLED", message: "User cancelled media selection" };
+			}),
+		});
+		const bridge = createCapacitorBridge({ plugin: plugin as never });
+		expect(await bridge.pickMedia({ kinds: ["video"], allowMultiple: true })).toEqual([]);
+	});
+
 
 	test("generateProxy streams proxyProgress events in order and terminates on 'done'", async () => {
 		let capturedCallback: ((data: ProxyProgress) => void) | null = null;

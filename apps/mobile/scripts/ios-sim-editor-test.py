@@ -11,7 +11,7 @@ mode in src/autotest.tsx. This script:
     and the test flags in its data container, grants the Photos "add"
     permission, and launches it three times (a relaunch between the phases);
   - takes a simulator screenshot for every SHOT line, then writes the ack file;
-  - judges five tests and exits 1 when one fails:
+  - judges six tests and exits 1 when one fails:
       A. the editor opens 5 times (new, reopen, reopen, relaunch, reopen,
          reopen) with no crash screen, no uncaught error, no
          "GPU context not initialized", and exactly 1 project; the new
@@ -52,7 +52,14 @@ mode in src/autotest.tsx. This script:
          not silent, and the timeline's length. 1.0.8 (LOW 4): with the clip
          selected, the timeline's scroll area ends above the clip-tools bar.
 
-  python3 scripts/ios-sim-editor-test.py <App.app> <output folder>
+      F. a photo picked with "New project" (1.0.19) is on the main track 3 s
+         after the editor opened, and again in each reopened project. Up to
+         1.0.17 the store of the web view called createWritable, which iOS has
+         only since version 26: on iOS 17 and 18 each photo went away again.
+
+  python3 scripts/ios-sim-editor-test.py <App.app> <output folder> [--import-only <iOS version>]
+
+--import-only 18: only launch 1 and test F, on the newest iOS 18 simulator.
 
 Exit 0: all tests pass. 1: a test failed. 2: the test could not run.
 """
@@ -370,9 +377,11 @@ def runtime_version(key):
     return tuple(int(n) for n in re.findall(r"\d+", tail))
 
 
-def pick_device():
-    """The newest iOS runtime; a booted iPhone first (the self-test's), else iPhone 17 Pro, else the first iPhone."""
+def pick_device(ios=None):
+    """The newest iOS runtime (of major version `ios`, when given); a booted iPhone first (the self-test's), else iPhone 17 Pro, else the first iPhone."""
     devices = json.loads(run(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+    if ios:
+        devices = {r: phones for r, phones in devices.items() if "iOS" in r and runtime_version(r)[0] == ios}
     for runtime in sorted((r for r in devices if "iOS" in r), key=runtime_version, reverse=True):
         phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
         if not phones:
@@ -443,7 +452,9 @@ class AppRun:
 # ---------------------------------------------------------------- the test
 
 class EditorTest:
-    def __init__(self, app, out):
+    def __init__(self, app, out, import_only=None):
+        self.import_only = import_only  # the major iOS version, or None: all tests on the newest iOS
+        self.phases = (1,) if import_only else PHASES
         self.app = Path(app).resolve()
         self.out = Path(out).resolve()
         self.shots_dir = self.out / "screenshots"
@@ -475,7 +486,7 @@ class EditorTest:
         run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-target", f"{platform.machine()}-apple-macos13.0",
              "-o", str(self.tool), str(SCRIPTS / "ios-sim-editor-tool.swift")], timeout=600)
 
-        self.udid, name, runtime = pick_device()
+        self.udid, name, runtime = pick_device(self.import_only)
         say(f"simulator: {name} ({runtime}) {self.udid}")
         run(["xcrun", "simctl", "boot", self.udid], check=False)
         run(["xcrun", "simctl", "bootstatus", self.udid, "-b"], timeout=900)
@@ -484,8 +495,9 @@ class EditorTest:
         run(["xcrun", "simctl", "terminate", self.udid, BUNDLE], check=False)
         run(["xcrun", "simctl", "uninstall", self.udid, BUNDLE], check=False)
         run(["xcrun", "simctl", "install", self.udid, str(self.app)])
-        self.grant_photos()
-        self.grant_speech()
+        if not self.import_only:  # permissions for the export and the captions
+            self.grant_photos()
+            self.grant_speech()
 
         data = Path(run(["xcrun", "simctl", "get_app_container", self.udid, BUNDLE, "data"]).strip())
         self.root = data / "Library" / "Application Support" / "kneecap"
@@ -609,9 +621,9 @@ class EditorTest:
         """Three launches. A launch that never STARTs stops the run; a launch
         that starts but does not END still lets the next launch run."""
         all_ended = True
-        for phase in PHASES:
+        for phase in self.phases:
             self.set_phase_flag(phase)
-            say(f"launch {phase} of {len(PHASES)}")
+            say(f"launch {phase} of {len(self.phases)}")
             app = AppRun(self.udid, self.port, self.out / f"app-launch{phase}.log")
             started = ended = False
             begin = time.time()
@@ -854,6 +866,17 @@ class EditorTest:
             if m and m.group(1) in steps and m.group(2) in kinds:
                 found.append(f"{m.group(2)}: {m.group(3)[:200]}")
         return found
+
+    def judge_f(self):
+        found = {}
+        for _, text in self.texts("MEDIA ", 1):
+            m = re.match(r"MEDIA n=(\d+) kind=\w+ main=(\d+) assets=(\d+) error=(.*)", text)
+            if m:
+                found[int(m.group(1))] = (int(m.group(2)), int(m.group(3)), m.group(4)[:200])
+        lost = [f"open {n}: " + ("never ran" if n not in found else f"{found[n][0]} clips, {found[n][1]} assets, error: {found[n][2]}")
+                for n in (1, 2, 3) if found.get(n, (0, 0, ""))[:2] != (1, 1)]
+        self.record("F", "a photo picked with New project stays, also when the project opens again", not lost,
+                    "; ".join(lost) or "1 clip in 3 opens")
 
     def judge_a(self):
         opens = {}
@@ -1877,11 +1900,13 @@ class EditorTest:
         for note in self.notes:
             say(note)
             print(f"::error title=editor test::{note}", flush=True)
-        self.judge_a()
-        self.judge_b()
-        self.judge_d()
-        self.judge_c()
-        self.judge_e()
+        self.judge_f()
+        if not self.import_only:
+            self.judge_a()
+            self.judge_b()
+            self.judge_d()
+            self.judge_c()
+            self.judge_e()
         passed = drove and all(r[2] for r in self.results)
         lines = [f"{t} {n}: {'PASS' if p else 'FAIL'} ({d})" for t, n, p, d in self.results]
         lines.append(f"RESULT: {'PASS' if passed else 'FAIL'}")
@@ -1900,10 +1925,10 @@ class EditorTest:
 
 
 def main():
-    if len(sys.argv) != 3:
-        print("usage: ios-sim-editor-test.py <App.app> <output folder>", file=sys.stderr)
+    if not (len(sys.argv) == 3 or (len(sys.argv) == 5 and sys.argv[3] == "--import-only")):
+        print("usage: ios-sim-editor-test.py <App.app> <output folder> [--import-only <iOS version>]", file=sys.stderr)
         return 2
-    test = EditorTest(sys.argv[1], sys.argv[2])
+    test = EditorTest(sys.argv[1], sys.argv[2], int(sys.argv[4]) if len(sys.argv) == 5 else None)
     try:
         test.setup()
     except Exception as error:  # the test could not start: say why

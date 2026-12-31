@@ -51,7 +51,13 @@ export type {
 
 // ======================== Panels/toolbars/export (M8) ========================
 export { EditorShell } from "./components/editor/editor-shell";
-export { toEdlMediaAssets, buildNativeEdlAssetResolver } from "./editor/actions";
+export {
+	toEdlMediaAssets,
+	buildNativeEdlAssetResolver,
+	loadPickedMedia,
+	placeLoadedMedia,
+} from "./editor/actions";
+export { useMediaImport } from "./editor/use-media-import";
 export { generateCaptions, getAllCaptions } from "./editor/captions-actions";
 export { PreviewRenderer, ensurePreviewGpu } from "./components/editor/preview-renderer";
 export { TopBar } from "./components/editor/top-bar";

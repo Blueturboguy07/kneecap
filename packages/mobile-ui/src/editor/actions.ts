@@ -62,7 +62,10 @@ import {
 } from "./keyframes";
 import { getNativeBridge } from "@kneecap/native-bridge";
 import {
+	addLoadedMedia,
 	importMediaFromNative,
+	loadMediaFromNative,
+	type LoadedMedia,
 	mediaTimeFromSeconds,
 	resolveNativeMediaRawPath,
 	TICKS_PER_SECOND,
@@ -813,6 +816,16 @@ export function insertTextElement({
 
 const IMAGE_DEFAULT_DURATION_SEC = 3;
 
+/** The person picks photos and films. Nothing goes into a project: "New project" makes one only after this. */
+export async function loadPickedMedia({ onProgress }: { onProgress?: NativeImportProgressHandler }): Promise<LoadedMedia> {
+	return loadMediaFromNative({
+		source: await getNativeBridge(),
+		kinds: ["video", "image"],
+		allowMultiple: true,
+		onProgress,
+	});
+}
+
 /**
  * The timeline's "+" add-clip button (capture-verified chrome,
  * 2026-08-18): native picker -> proxy -> asset registration via the real M4
@@ -830,17 +843,22 @@ export async function importAndPlaceMedia({
 	/** Shows why something of the pick did not come in. */
 	onFault: (text: string) => void;
 }): Promise<number> {
-	const bridge = await getNativeBridge();
+	return placeLoadedMedia({ editor, media: await loadPickedMedia({ onProgress }), onFault });
+}
+
+/** Puts a pick into the open project, on the main track at the playhead. */
+export function placeLoadedMedia({
+	editor,
+	media,
+	onFault,
+}: {
+	editor: EditorCore;
+	media: LoadedMedia;
+	/** Shows why something of the pick did not come in. */
+	onFault: (text: string) => void;
+}): number {
 	const projectId = editor.project.getActive().metadata.id;
-	const { imported } = await importMediaFromNative({
-		editor,
-		projectId,
-		source: bridge,
-		kinds: ["video", "image"],
-		allowMultiple: true,
-		onProgress,
-		onFault,
-	});
+	const { imported } = addLoadedMedia({ editor, projectId, media, onFault });
 	// Files picked together go one after the other. With one start time for all of them, only the
 	// first got a place on the main track: each other film became a full-size layer on top, and the
 	// phone decoded and drew all of them for each frame (report d393fb94).

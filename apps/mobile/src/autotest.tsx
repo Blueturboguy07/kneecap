@@ -1137,6 +1137,45 @@ async function ciRecover(): Promise<void> {
 	await ciWait("home screen", () => document.querySelector(".kc-home"), 15_000, false).catch(() => undefined);
 }
 
+const CI_VIDEO_FIELDS = {
+	kind: "video",
+	durationMicros: CI_VIDEO_SECONDS * 1_000_000,
+	width: 1280,
+	height: 720,
+	rotationDegrees: 0,
+	hasAudio: true,
+	codec: "avc1",
+	frameRate: { numerator: 30, denominator: 1 },
+} as const;
+
+/** 1.0.19: "New project" opens the photo picker. It gets the planted photo, in launch 3 the planted video. */
+async function ciStubNewProject(ctx: CiContext): Promise<() => void> {
+	const handle =
+		ctx.phase === 3
+			? await ciPlantedHandle(ctx, CI_VIDEO, CI_VIDEO_FIELDS)
+			: await ciPlantedHandle(ctx, CI_PHOTO, {
+					...CI_VIDEO_FIELDS,
+					kind: "image",
+					durationMicros: 0,
+					width: 0,
+					height: 0,
+					hasAudio: false,
+					codec: "jpg",
+					frameRate: null,
+				});
+	if (!handle) throw new Error("the planted photo or video is missing or empty");
+	return ciStubPicker(ctx, handle);
+}
+
+/** Removes everything from the timeline. The editor stays open, so the project stays. */
+async function ciClearTimeline(editor: EditorCore): Promise<void> {
+	const leftover = ciElements(editor).map((placed) => ({ trackId: placed.trackId, elementId: placed.element.id }));
+	if (leftover.length > 0) {
+		editor.command.execute({ command: new DeleteElementsCommand({ elements: leftover }) });
+		await ciSleep(300);
+	}
+}
+
 /** One editor open (test A). True when the editor opened and stayed healthy for 3 s. */
 async function ciOpen(
 	ctx: CiContext,
@@ -1150,8 +1189,10 @@ async function ciOpen(
 	const started = Date.now();
 	const problemsBefore = ctx.problems;
 	const gpuBefore = ctx.gpuProblems;
+	let restorePicker = () => {};
 	try {
 		await ciWait("home screen", () => document.querySelector(".kc-home"), 60_000);
+		if (kind === "new") restorePicker = await ciStubNewProject(ctx);
 		const target =
 			kind === "new"
 				? await ciWait(
@@ -1178,6 +1219,11 @@ async function ciOpen(
 		if (ctx.gpuProblems > gpuBefore) throw new Error("GPU context not initialized (see PROBLEM line)");
 		if (ctx.problems > problemsBefore) throw new Error("uncaught error or crash log (see PROBLEM line)");
 		ciLog(`${tag} PASS ms=${Date.now() - started}`);
+		// Test F: up to 1.0.17 the photo went away again a moment after the import on iOS before 26.
+		if (!options.extra) {
+			const error = document.querySelector(".cc-chrome-error:not(.cc-chrome-error--notice)")?.textContent?.trim();
+			ciLog(`MEDIA n=${n} kind=${kind} main=${ciMainCount(editor)} assets=${editor.media.getAssets().length} error=${error ?? "none"}`);
+		}
 		await ciShot(ctx, `open-${n}`);
 		if (!options.stay) await ciBack(editor, `after-open-${n}`);
 		return true;
@@ -1187,6 +1233,8 @@ async function ciOpen(
 		await ciRecover();
 		if (!options.stay) await ciProjects(editor, `after-open-${n}`).catch(() => undefined);
 		return false;
+	} finally {
+		restorePicker();
 	}
 }
 
@@ -1339,12 +1387,8 @@ async function ciPreview(ctx: CiContext, editor: EditorCore): Promise<void> {
 	// 1.0.7: test A gave the launch-1 project a text (an empty project is
 	// deleted when the editor closes). B starts from an empty timeline, as
 	// before: remove what is there. The editor stays open, so the project stays.
-	const leftover = ciElements(editor).map((placed) => ({ trackId: placed.trackId, elementId: placed.element.id }));
-	if (leftover.length > 0) {
-		editor.command.execute({ command: new DeleteElementsCommand({ elements: leftover }) });
-		await ciSleep(300);
-	}
-	ciLog(`B PREP removed=${leftover.length} timeline=${JSON.stringify(ciCounts(editor))}`);
+	await ciClearTimeline(editor);
+	ciLog(`B PREP timeline=${JSON.stringify(ciCounts(editor))}`);
 	await ciSettle(editor);
 	await ciShot(ctx, "empty");
 
@@ -2968,16 +3012,7 @@ function ciMuteControl(): { button: HTMLButtonElement; where: string } | null {
 /** The planted video through the timeline "+" (only the OS picker is replaced;
  *  the native proxy transcode is real). Logs VIDEO-IMPORT PASS|FAIL … */
 async function ciImportVideo(ctx: CiContext, editor: EditorCore): Promise<boolean> {
-	const handle = await ciPlantedHandle(ctx, CI_VIDEO, {
-		kind: "video",
-		durationMicros: CI_VIDEO_SECONDS * 1_000_000,
-		width: 1280,
-		height: 720,
-		rotationDegrees: 0,
-		hasAudio: true,
-		codec: "avc1",
-		frameRate: { numerator: 30, denominator: 1 },
-	});
+	const handle = await ciPlantedHandle(ctx, CI_VIDEO, CI_VIDEO_FIELDS);
 	if (!handle) {
 		ciLog(`VIDEO-IMPORT FAIL the planted video ${CI_VIDEO} is missing or empty`);
 		return false;
@@ -3283,6 +3318,7 @@ async function ciVideoSweep(ctx: CiContext, editor: EditorCore): Promise<void> {
 		ciLog("E SKIP the editor did not open");
 		return;
 	}
+	await ciClearTimeline(editor); // test E starts from an empty timeline, as before 1.0.19
 	if (await ciImportVideo(ctx, editor)) {
 		await ciSettle(editor, 500);
 		editor.playback.seek({ time: mediaTimeFromSeconds({ seconds: 1 }) });

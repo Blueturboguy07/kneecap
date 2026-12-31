@@ -93,6 +93,7 @@ public enum ProxyTranscoder {
 		sourceURL: URL,
 		outputURL: URL,
 		spec: ProxySpec,
+		stopped: @escaping () -> Bool = { false },
 		onProgress: (@Sendable (Double) -> Void)? = nil
 	) async throws -> ProxyResult {
 		let asset = AVURLAsset(url: sourceURL)
@@ -279,13 +280,15 @@ public enum ProxyTranscoder {
 				writerInput: videoWriterInput,
 				adaptor: adaptor,
 				durationSeconds: durationSeconds,
+				stopped: stopped,
 				onProgress: onProgress
 			)
 			async let audioDone: Void = runAudioPhase(
 				reader: reader,
 				readerOutput: audioReaderOutput,
 				writer: writer,
-				writerInput: audioWriterInput
+				writerInput: audioWriterInput,
+				stopped: stopped
 			)
 			try await videoDone
 			try await audioDone
@@ -297,10 +300,16 @@ public enum ProxyTranscoder {
 				writerInput: videoWriterInput,
 				adaptor: adaptor,
 				durationSeconds: durationSeconds,
+				stopped: stopped,
 				onProgress: onProgress
 			)
 		}
 
+		if stopped() {
+			reader.cancelReading()
+			writer.cancelWriting()  // removes the half film too
+			throw CancellationError()
+		}
 		await writer.finishWriting()
 		if writer.status != .completed {
 			throw ProxyTranscodeError.writerFailed(writer.error)
@@ -337,10 +346,12 @@ public enum ProxyTranscoder {
 		writerInput: AVAssetWriterInput,
 		adaptor: AVAssetWriterInputPixelBufferAdaptor,
 		durationSeconds: Double,
+		stopped: @escaping () -> Bool,
 		onProgress: (@Sendable (Double) -> Void)?
 	) async throws {
 		try await WriterFeed.run(
 			writerInput, of: writer, label: "app.kneecap.proxy.video",
+			stopped: stopped,
 			broken: { ProxyTranscodeError.writerFailed(writer.error) }
 		) {
 			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
@@ -368,10 +379,12 @@ public enum ProxyTranscoder {
 		reader: AVAssetReader,
 		readerOutput: AVAssetReaderTrackOutput,
 		writer: AVAssetWriter,
-		writerInput: AVAssetWriterInput
+		writerInput: AVAssetWriterInput,
+		stopped: @escaping () -> Bool
 	) async throws {
 		try await WriterFeed.run(
 			writerInput, of: writer, label: "app.kneecap.proxy.audio",
+			stopped: stopped,
 			broken: { ProxyTranscodeError.writerFailed(writer.error) }
 		) {
 			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
