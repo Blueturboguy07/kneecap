@@ -30,6 +30,9 @@ declare const __PUBLIK_BUILD_MARKER__: string;
 /** The editor waits at most this long for the native first-run screen; the screen covers the app anyway. */
 const FIRST_RUN_WAIT_MS = 1_500;
 
+// The iPhone app loads the page again when this does not come (PageWatch in SceneDelegate.swift).
+(window as { webkit?: { messageHandlers?: Record<string, { postMessage(text: string): void } | undefined> } }).webkit?.messageHandlers?.kneecapPage?.postMessage("ready");
+
 const DIAGNOSTICS_HASH = "#/diagnostics";
 const AUTOTEST_HASH = "#/autotest";
 
