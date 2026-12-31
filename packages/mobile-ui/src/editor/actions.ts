@@ -829,9 +829,8 @@ export async function loadPickedMedia({ onProgress }: { onProgress?: NativeImpor
 /**
  * The timeline's "+" add-clip button (capture-verified chrome,
  * 2026-08-18): native picker -> proxy -> asset registration via the real M4
- * import pipeline, then each imported asset is placed on the main track at
- * the playhead through the same InsertElementCommand path every other
- * insert action here uses. Returns how many clips landed.
+ * import pipeline, then the imported assets go into the main row at the cut
+ * nearest to the playhead (placeLoadedMedia). Returns how many clips landed.
  */
 export async function importAndPlaceMedia({
 	editor,
@@ -846,7 +845,20 @@ export async function importAndPlaceMedia({
 	return placeLoadedMedia({ editor, media: await loadPickedMedia({ onProgress }), onFault });
 }
 
-/** Puts a pick into the open project, on the main track at the playhead. */
+/** The place in the main row whose cut is nearest to the playhead: each clip with its middle before the playhead stays
+ *  on the left. At the end of the project it is always the end: a transition makes the project shorter than the row. */
+function mainRowIndexAtPlayhead({ editor }: { editor: EditorCore }): number {
+	const playhead = editor.playback.getCurrentTime();
+	const clips = editor.scenes.getActiveScene().tracks.main.elements;
+	if (playhead >= editor.timeline.getTotalDuration()) return clips.length;
+	return clips.filter((clip) => clip.startTime + clip.duration / 2 <= playhead).length;
+}
+
+/**
+ * Puts a pick into the open project: into the main row, at the cut nearest to the playhead, one after the other in the
+ * order of the pick. The clips after them move to the right. Up to 1.0.19 a clip became a layer on top when the playhead
+ * was not at the end. Texts, sounds and overlays keep their time, as when a clip changes its place in the row by drag.
+ */
 export function placeLoadedMedia({
 	editor,
 	media,
@@ -858,29 +870,35 @@ export function placeLoadedMedia({
 	onFault: (text: string) => void;
 }): number {
 	const projectId = editor.project.getActive().metadata.id;
-	const { imported } = addLoadedMedia({ editor, projectId, media, onFault });
-	// Files picked together go one after the other. With one start time for all of them, only the
-	// first got a place on the main track: each other film became a full-size layer on top, and the
-	// phone decoded and drew all of them for each frame (report d393fb94).
-	let startTime = editor.playback.getCurrentTime();
-	for (const asset of imported) {
-		// `||`, not `??`: a native image import probes durationMicros: 0,
-		// and a 0-length clip is invisible/untrimmable (found on device
-		// 2026-08-19 alongside the image-proxy fix).
-		const duration = mediaTimeFromSeconds({ seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC });
-		const create = buildElementFromMedia({
-			mediaId: asset.id,
-			mediaType: asset.type,
-			name: asset.name,
-			duration,
-			startTime,
-		});
-		const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "video" } });
-		editor.command.execute({ command });
-		// The first clip of an empty main track goes to 0:00, not to the playhead.
-		const placed = getElement({ editor, ref: { trackId: command.getTrackId() ?? "", elementId: command.getElementId() } });
-		startTime = addMediaTime({ a: placed?.startTime ?? startTime, b: duration });
-	}
+	const index = mainRowIndexAtPlayhead({ editor });
+	const { imported } = addLoadedMedia({
+		editor,
+		projectId,
+		media,
+		onFault: (text) => {
+			// A clip that the phone could not store went away again: its place in the row closes.
+			const row = editor.scenes.getActiveSceneOrNull()?.tracks.main.elements ?? [];
+			commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id) });
+			onFault(text);
+		},
+		place: (assets) =>
+			assets.map(
+				(asset, offset) =>
+					new InsertElementCommand({
+						element: buildElementFromMedia({
+							mediaId: asset.id,
+							mediaType: asset.type,
+							name: asset.name,
+							// `||`, not `??`: a native image import probes durationMicros: 0,
+							// and a 0-length clip is invisible/untrimmable (found on device
+							// 2026-08-19 alongside the image-proxy fix).
+							duration: mediaTimeFromSeconds({ seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC }),
+							startTime: ZERO_MEDIA_TIME,
+						}),
+						placement: { mode: "mainRow", index: index + offset },
+					}),
+			),
+	});
 	return imported.length;
 }
 

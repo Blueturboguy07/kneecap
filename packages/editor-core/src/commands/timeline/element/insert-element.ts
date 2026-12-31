@@ -16,6 +16,7 @@ import { graphicsRegistry, registerDefaultGraphics } from "@/graphics";
 import {
 	applyPlacement,
 	canElementGoOnTrack,
+	insertIntoMainTrack,
 	resolveTrackPlacement,
 	validateElementTrackCompatibility,
 } from "@/timeline/placement";
@@ -28,7 +29,10 @@ type InsertElementPlacement =
 	 *  `alwaysNew`) — the overlay-media insert needs this: `auto` would
 	 *  happily land a picture-in-picture clip on the MAIN track whenever
 	 *  the playhead sits over empty main space. */
-	| { mode: "newTrack"; trackType: TrackType; position?: "highest" | "default" };
+	| { mode: "newTrack"; trackType: TrackType; position?: "highest" | "default" }
+	/** A photo or film in the main row, before the clip that has this place now.
+	 *  The clips after it move to the right, and the row keeps no hole. */
+	| { mode: "mainRow"; index: number };
 
 export interface InsertElementParams {
 	element: CreateTimelineElement;
@@ -228,6 +232,19 @@ export class InsertElementCommand extends Command {
 		element: TimelineElement;
 	}): { updatedTracks: SceneTracks; targetTrackId: string } | null {
 		const placement = this.placement;
+
+		if (placement.mode === "mainRow") {
+			if (element.type !== "video" && element.type !== "image") {
+				console.error(`${element.type} elements cannot go into the main row`);
+				return null;
+			}
+			const main = insertIntoMainTrack({
+				mainTrack: tracks.main,
+				element,
+				index: placement.index,
+			});
+			return { updatedTracks: { ...tracks, main }, targetTrackId: main.id };
+		}
 
 		if (
 			(placement.mode === "auto" || placement.mode === "newTrack") &&
