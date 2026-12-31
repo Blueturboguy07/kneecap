@@ -396,6 +396,7 @@ function resolveTextNode({
 		}),
 		measuredText: measureTextElement({
 			element: node.params,
+			canvasWidth: node.params.canvasCenter.x * 2,
 			canvasHeight: node.params.canvasHeight,
 			localTime,
 			ctx: getTextMeasurementContext(),

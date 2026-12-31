@@ -3,6 +3,7 @@ import { DEFAULTS } from "@/timeline/defaults";
 import type { TextElement } from "@/timeline";
 import type { TextBackground } from "@/text/background";
 import { resolveNumberAtTime } from "@/animation/values";
+import { buildTransformFromParams } from "@/rendering";
 import {
 	getTextVisualRect,
 } from "./layout";
@@ -62,13 +63,32 @@ export function getTextMeasurementContext():
 	throw new Error("Failed to create text measurement context");
 }
 
+/** The longest line through the middle of the canvas for the size and the turn of this text. A keyframe that makes the
+ *  text bigger or turns it does not change the lines. */
+function getMaxLineWidth({
+	element,
+	canvasWidth,
+	canvasHeight,
+}: {
+	element: TextElement;
+	canvasWidth: number;
+	canvasHeight: number;
+}): number {
+	const { scaleX, rotate } = buildTransformFromParams({ params: element.params });
+	const angle = (rotate * Math.PI) / 180;
+	const length = Math.min(canvasWidth / Math.abs(Math.cos(angle)), canvasHeight / Math.abs(Math.sin(angle)));
+	return length / Math.abs(scaleX);
+}
+
 export function measureTextElement({
 	element,
+	canvasWidth,
 	canvasHeight,
 	localTime,
 	ctx,
 }: {
 	element: TextElement;
+	canvasWidth: number;
 	canvasHeight: number;
 	localTime: number;
 	ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -77,6 +97,7 @@ export function measureTextElement({
 	const measuredLayout = measureTextLayout({
 		text,
 		canvasHeight,
+		maxWidth: getMaxLineWidth({ element, canvasWidth, canvasHeight }),
 		ctx,
 	});
 
