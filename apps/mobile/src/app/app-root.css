@@ -149,6 +149,24 @@ body {
 	opacity: 0.5;
 }
 
+/* The quiet second choice below "New project". Its free space above and below goes into the gaps of the page. */
+.kc-home__text-start {
+	align-self: flex-end;
+	min-height: 44px;
+	margin: -12px 0;
+	padding: 0 4px;
+	font-family: inherit;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--cc-text-secondary, #8b8a90);
+	background: none;
+	border: none;
+}
+
+.kc-home__text-start:disabled {
+	opacity: 0.5;
+}
+
 .kc-home__error {
 	color: var(--cc-danger, #ff5c5c);
 	font-size: 13px;

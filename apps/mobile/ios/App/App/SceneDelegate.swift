@@ -13,6 +13,8 @@ import Capacitor
 /// MainActivity.onCreate). Defined here in SceneDelegate.swift so no
 /// project.pbxproj file-list surgery is needed.
 class KneecapBridgeViewController: CAPBridgeViewController {
+    private var pageWatch: PageWatch?
+
     override open func capacitorDidLoad() {
         // Black from the first frame, like LaunchScreen.storyboard and every
         // app screen. A WKWebView draws white until the bundle paints its
@@ -43,7 +45,74 @@ class KneecapBridgeViewController: CAPBridgeViewController {
         #endif
         // Sign in with publik — see PublikGatePlugin.swift.
         bridge?.registerPluginInstance(PublikGatePlugin())
+        // Capacitor loads the page right after this (viewDidLoad).
+        if let webView, let url = bridge?.config.appStartServerURL {
+            pageWatch = PageWatch(webView: webView, url: url)
+        }
     }
+}
+
+/// Loads the page again when it does not come. On iOS 17 a few starts of a hundred stayed black for minutes: the log
+/// had "Loading app" and never "WebView loaded" (1.0.17 to 1.0.19). The page says "ready" as soon as its code runs
+/// (src/main.ts). Before that it has no work that a second load could lose; after it, nothing here loads the page.
+final class PageWatch: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private weak var webView: WKWebView?
+    private let url: URL
+    private let wait: TimeInterval
+    /// Capacitor's own delegate. It gets every call.
+    private let capacitor: WKNavigationDelegate?
+    private var isReady = false
+    private var secondTries = 0
+    private var timer: Timer?
+
+    init(webView: WKWebView, url: URL, wait: TimeInterval = 15) {
+        self.webView = webView
+        self.url = url
+        self.wait = wait
+        capacitor = webView.navigationDelegate
+        super.init()
+        webView.configuration.userContentController.add(self, name: "kneecapPage")
+        webView.navigationDelegate = self
+        startTimer()
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        isReady = true
+        timer?.invalidate()
+    }
+
+    /// Capacitor reloads the page here. WebKit does nothing for a reload when no page came before.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        capacitor?.webViewWebContentProcessDidTerminate?(webView)
+        if isReady {
+            isReady = false
+            secondTries = 0
+            startTimer()
+        } else {
+            loadAgain("the web process ended")
+        }
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+            self?.loadAgain("no page after \(Int(self?.wait ?? 0)) s")
+        }
+    }
+
+    private func loadAgain(_ why: String) {
+        guard !isReady, secondTries < 3, let webView else { return }
+        secondTries += 1
+        NSLog("[kneecap-start] %@: load %d", why, secondTries + 1)
+        webView.load(URLRequest(url: url))
+        startTimer()
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || capacitor?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { capacitor }
 }
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {

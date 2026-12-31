@@ -91,6 +91,17 @@ jobs:
           xcrun swiftc -parse-as-library "$OUT/PublikEmbed.swift" scripts/publik-embed-test.swift -o "$OUT/run"
           "$OUT/run"
 
+      # 1.0.20: a start that stayed black gets a second load (class PageWatch), with the web view of the Mac.
+      - name: "Black start: PageWatch loads the page again (Swift, macOS)"
+        working-directory: apps/mobile
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/page-watch-test"
+          mkdir -p "$OUT"
+          { echo "import WebKit"; sed -n '/^final class PageWatch/,/^}/p' ios/App/App/SceneDelegate.swift; } > "$OUT/PageWatch.swift"
+          xcrun swiftc -parse-as-library "$OUT/PageWatch.swift" scripts/page-watch-test.swift -o "$OUT/run"
+          "$OUT/run"
+
       # 1.0.14: the real export code (NativeExport/*.swift) as a macOS program: cuts, transitions, text, sound,
       # and the shape of videos with non-square pixels or a clean aperture.
       - name: "Export checks: verify-export-pipeline (Swift, macOS)"

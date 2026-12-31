@@ -30,6 +30,28 @@ describe("import from Photos on the iPhone", () => {
 		expect(places).toEqual([...places].sort((a, b) => a - b));
 	});
 
+	test("Start with text makes a project without a photo or film and opens its text for typing", () => {
+		const app = read("apps/mobile/src/app/app-root.tsx");
+		const body = app.split("const startWithText = async () => {")[1]?.split("\n	};")[0] ?? "";
+		const order = ["createNewProject(", 'insertTextElement({ editor, content: "Your text" })', "onOpenEditor({ isNew: true, typeText: true })"];
+		const places = order.map((word) => body.indexOf(word));
+		expect(places).not.toContain(-1);
+		expect(places).toEqual([...places].sort((a, b) => a - b));
+		expect(body).not.toContain("loadPickedMedia");
+		expect(read("packages/mobile-ui/src/components/panels/text-panel.tsx")).toContain("if (typeAtOnce) words.current?.select();");
+	});
+
+	test("the iPhone app loads the page again until the code of the page says that it runs", () => {
+		// The class itself runs in scripts/page-watch-test.swift (Mobile CI).
+		const scene = read("apps/mobile/ios/App/App/SceneDelegate.swift");
+		const name = /userContentController\.add\(self, name: "(\w+)"\)/.exec(scene)?.[1];
+		expect(name).toBeString();
+		expect(scene).toContain("pageWatch = PageWatch(webView: webView, url: url)");
+		const main = read("apps/mobile/src/main.ts");
+		expect(main).toContain(`messageHandlers?.${name}?.postMessage(`);
+		expect(main.indexOf(`messageHandlers?.${name}`)).toBeLessThan(main.indexOf("async function boot()"));
+	});
+
 	test("the ids of the files are asked at the start, before an import can begin", () => {
 		const mount = read("apps/mobile/src/app/app-root.tsx").split("export function mountApp()")[1] ?? "";
 		expect(mount.indexOf("bridge.listMedia?.()")).toBeGreaterThan(0);

@@ -1,3 +1,5 @@
+import type { Command } from "@/commands/base-command";
+import { BatchCommand } from "@/commands/batch-command";
 import { AddMediaAssetCommand } from "@/commands/media/add-media-asset";
 import type { EditorCore } from "@/core";
 import { toast } from "@/core/notifications";
@@ -452,37 +454,35 @@ export function addLoadedMedia({
 	projectId,
 	media,
 	onFault,
+	place,
 }: {
 	editor: EditorCore;
 	projectId: string;
 	media: LoadedMedia;
 	onFault?: (text: string) => void;
+	/** The commands that put the media on the timeline: one Undo takes them back together with the media. */
+	place?: (assets: MediaAsset[]) => Command[];
 }): ImportMediaFromNativeResult {
 	const tellFaults = () => {
 		const text = loadedMediaFaultText(media);
 		if (text) onFault?.(text);
 	};
-	const imported: MediaAsset[] = [];
-	for (const asset of media.assets) {
-		const command = new AddMediaAssetCommand({
-			projectId,
-			asset,
-			// The store answers after the clip shows; without a word the clip only went away again.
-			onSaveFailed: (error) => {
-				const isFull = storageService.isQuotaExceededError({ error });
-				media.faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
-				tellFaults();
-			},
-		});
-		editor.command.execute({ command });
-
-		const createdId = command.getAssetId();
-		const created = editor.media
-			.getAssets()
-			.find((candidate) => candidate.id === createdId);
-		if (created) {
-			imported.push(created);
-		}
+	const adds = media.assets.map(
+		(asset) =>
+			new AddMediaAssetCommand({
+				projectId,
+				asset,
+				// The store answers after the clip shows; without a word the clip only went away again.
+				onSaveFailed: (error) => {
+					const isFull = storageService.isQuotaExceededError({ error });
+					media.faults.push({ reason: isFull ? "space" : undefined, error: String(error) });
+					tellFaults();
+				},
+			}),
+	);
+	const imported = media.assets.map((asset, index) => ({ ...asset, id: adds[index].getAssetId() }));
+	if (adds.length > 0) {
+		editor.command.execute({ command: new BatchCommand([...adds, ...(place?.(imported) ?? [])]) });
 	}
 	tellFaults();
 	return { imported, failed: media.failed };

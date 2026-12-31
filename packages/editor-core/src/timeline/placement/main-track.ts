@@ -1,5 +1,5 @@
 import type { SceneTracks, TimelineElement, VideoTrack } from "@/timeline";
-import { type MediaTime, ZERO_MEDIA_TIME } from "@/wasm";
+import { addMediaTime, type MediaTime, ZERO_MEDIA_TIME } from "@/wasm";
 
 export const MAIN_TRACK_NAME = "Main Track";
 
@@ -52,4 +52,25 @@ export function enforceMainTrackStart({
 	}
 
 	return requestedStartTime;
+}
+
+/** The main row with one more clip at `index`: in order of time, one clip after the other from 0:00. */
+export function insertIntoMainTrack({
+	mainTrack,
+	element,
+	index,
+}: {
+	mainTrack: VideoTrack;
+	element: VideoTrack["elements"][number];
+	index: number;
+}): VideoTrack {
+	const row = [...mainTrack.elements].sort((a, b) => a.startTime - b.startTime);
+	row.splice(index, 0, element);
+	let startTime = ZERO_MEDIA_TIME;
+	const elements = row.map((clip) => {
+		const placed = clip.startTime === startTime ? clip : { ...clip, startTime };
+		startTime = addMediaTime({ a: startTime, b: clip.duration });
+		return placed;
+	});
+	return { ...mainTrack, elements };
 }

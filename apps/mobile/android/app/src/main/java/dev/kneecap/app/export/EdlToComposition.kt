@@ -3,6 +3,7 @@ package dev.kneecap.app.export
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.SpeedParameters
 import androidx.media3.common.util.Size
 import androidx.media3.effect.AlphaScale
@@ -19,8 +20,10 @@ import dev.kneecap.app.edl.EdlAsset
 import dev.kneecap.app.edl.EdlAssetKind
 import dev.kneecap.app.edl.EdlClip
 import dev.kneecap.app.edl.EdlOverlayKind
+import dev.kneecap.app.edl.EdlRational
 import dev.kneecap.app.edl.EdlTrackKind
 import dev.kneecap.app.edl.EdlTrackType
+import dev.kneecap.app.edl.EdlTransform
 
 /**
  * EDL v1 -> Media3 `Composition` (plan M9). THE deliverable of the
@@ -54,14 +57,64 @@ import dev.kneecap.app.edl.EdlTrackType
  * is a producer bug the exporter should surface immediately, not paper over.
  */
 object EdlToComposition {
+    /** 2 x 2 black pixels. */
+    private const val BLACK_PNG =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAC0lEQVR42mNgQAYAAA4AATo1BFYAAAAASUVORK5CYII="
+
+    /** A project with only text or stickers has no photo or film, and media3 needs a picture below them:
+     *  a black photo as long as the project. Any other project stays as it is. */
+    internal fun withPictureBelow(edl: Edl): Edl {
+        val main = edl.mainTrack() ?: return edl
+        val endTicks = timelineEndTicks(edl)
+        if (endTicks <= 0 || main.clips.any { it.kind == "video" || it.kind == "image" }) return edl
+        val asset = EdlAsset(
+            assetId = "black",
+            kind = EdlAssetKind.IMAGE,
+            name = "black",
+            sourceUri = BLACK_PNG,
+            codec = null,
+            width = 2,
+            height = 2,
+            durationTicks = null,
+            rotationDegrees = 0,
+            hasAudio = false,
+        )
+        val clip = EdlClip(
+            clipId = "black",
+            kind = "image",
+            assetId = asset.assetId,
+            name = "black",
+            startTicks = 0,
+            durationTicks = endTicks,
+            sourceStartTicks = 0,
+            sourceEndTicks = endTicks,
+            speed = EdlRational(1, 1),
+            maintainPitch = false,
+            volumeDb = 0.0,
+            muted = false,
+            hidden = false,
+            transform = EdlTransform(0.0, 0.0, 1.0, 1.0, 0.0),
+            opacity = 1.0,
+            effects = emptyList(),
+            hasMasks = false,
+            animations = emptyList(),
+            params = emptyMap(),
+        )
+        return edl.copy(
+            assets = edl.assets + asset,
+            tracks = edl.tracks.map { if (it === main) it.copy(clips = listOf(clip)) else it },
+        )
+    }
+
     fun buildComposition(
-        edl: Edl,
+        project: Edl,
         /** Preview-rendered text/caption images (round 37). When non-empty
          *  these REPLACE `EdlTextOverlay`, so the exported overlay layer is
          *  the editor's own drawing rather than a second implementation of
          *  it — see `PrerenderedOverlay`. */
         overlayFrames: List<PrerenderedOverlay.Frame> = emptyList(),
     ): Composition {
+        val edl = withPictureBelow(project)
         val tps = edl.meta.ticksPerSecond
         fun us(ticks: Long): Long = ticksToUs(ticks, tps)
 
@@ -472,6 +525,8 @@ object EdlToComposition {
             // both are required, and `setFrameRate` tells it how many frames
             // to emit across that span.
             mediaItemBuilder.setImageDurationMs(us(clip.durationTicks) / 1_000)
+            // Media3 reads the kind of a picture from the end of its file name; this one has none.
+            if (sourceUri == BLACK_PNG) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
         } else {
             mediaItemBuilder.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()

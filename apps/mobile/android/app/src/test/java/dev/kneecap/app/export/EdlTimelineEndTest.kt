@@ -126,6 +126,22 @@ class EdlTimelineEndTest {
         assertEquals(seconds(2.5), timelineEndTicks(edl(0L, listOf(text))))
     }
 
+    /** "Start with text" (1.0.20): up to 1.0.19 the export stopped with "main track has no video/image clips". */
+    @Test
+    fun `a project with only text gets a black picture as long as the text`() {
+        val main = track("track-main", EdlTrackKind.MAIN, EdlTrackType.VIDEO, emptyList())
+        val text = track(
+            "track-text", EdlTrackKind.OVERLAY, EdlTrackType.TEXT,
+            listOf(clip("clip-title", "text", 0L, seconds(5.0))),
+        )
+        val black = EdlToComposition.withPictureBelow(edl(0L, listOf(main, text)))
+        assertEquals(listOf("image" to seconds(5.0)), black.mainTrack()!!.clips.map { it.kind to it.durationTicks })
+        assertEquals(true, black.assetById(black.mainTrack()!!.clips[0].assetId!!)!!.sourceUri!!.startsWith("data:image/png"))
+
+        val withFilm = edl(0L, listOf(mainThreeSeconds, text))
+        assertEquals(withFilm, EdlToComposition.withPictureBelow(withFilm))
+    }
+
     @Test
     fun `meta duration still wins when it is the latest end`() {
         assertEquals(seconds(4.0), timelineEndTicks(edl(seconds(4.0), listOf(mainThreeSeconds))))

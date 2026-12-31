@@ -372,7 +372,7 @@ describe("item 10: a project that never got content is deleted on close; a proje
 	});
 
 	it("app-root records the content state when the editor opens and passes it to the rule", () => {
-		const open = APP_ROOT.slice(APP_ROOT.indexOf("onOpenEditor={({ isNew }) => {"), APP_ROOT.indexOf("onOpenSettings="));
+		const open = APP_ROOT.slice(APP_ROOT.indexOf("onOpenEditor={({ isNew, typeText = false }) => {"), APP_ROOT.indexOf("onOpenSettings="));
 		expect(open).toContain("hadContentAtOpenRef.current = !isNew && projectHasElements({ editor: EditorCore.getInstance() }) !== false;");
 		expect(APP_ROOT).toContain("const hadContentAtOpenRef = useRef(true);");
 	});
