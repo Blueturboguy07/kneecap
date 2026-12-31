@@ -297,11 +297,13 @@ class ExportGoldenFrameInstrumentedTest {
         assertFrameDecodesNonBlack(done.outputFile, atUs = 1_000_000L)
     }
 
-    /** "Start with text": no photo and no film, one title on black. */
+    /** "Start with text": no photo and no film, one title on black in a tall video. */
     @Test
     fun exports_a_project_with_only_text() {
         val fixture = buildFixtureEdl()
         val edl = fixture.copy(
+            meta = fixture.meta.copy(canvasWidth = 240, canvasHeight = 320),
+            output = fixture.output.copy(resolutionWidth = 240, resolutionHeight = 320),
             assets = emptyList(),
             transitions = emptyList(),
             tracks = fixture.tracks.map { if (it.kind == EdlTrackKind.MAIN) it.copy(clips = emptyList()) else it },
@@ -323,8 +325,8 @@ class ExportGoldenFrameInstrumentedTest {
         try {
             retriever.setDataSource(outputFile.absolutePath)
             val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST)!!
-            assertEquals(320 to 240, frame.width to frame.height)
-            val colors = (0 until 240).flatMap { y -> (0 until 320).map { x -> frame.getPixel(x, y) } }
+            assertEquals(240 to 320, frame.width to frame.height)
+            val colors = (0 until 320).flatMap { y -> (0 until 240).map { x -> frame.getPixel(x, y) } }
             val lit = colors.count { android.graphics.Color.green(it) > 90 }
             assertTrue("the title is on the picture, $lit pixels", lit in 50..20_000)
             assertTrue("the corner is black", android.graphics.Color.green(frame.getPixel(4, 4)) < 30)
