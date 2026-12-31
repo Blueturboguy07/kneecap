@@ -270,11 +270,12 @@ public enum ProxyTranscoder {
 		// above) the buffer fills within seconds and the video phase crawls
 		// to a stall (observed live: 27% after 4 minutes on a 6s clip,
 		// #/autotest 2026-08-19). Concurrent draining is the standard
-		// AVAssetWriter pattern.
+		// AVAssetWriter pattern. `WriterFeed` runs each loop.
 		if let audioReaderOutput, let audioWriterInput {
 			async let videoDone: Void = runVideoPhase(
 				reader: reader,
 				readerOutput: videoReaderOutput,
+				writer: writer,
 				writerInput: videoWriterInput,
 				adaptor: adaptor,
 				durationSeconds: durationSeconds,
@@ -283,6 +284,7 @@ public enum ProxyTranscoder {
 			async let audioDone: Void = runAudioPhase(
 				reader: reader,
 				readerOutput: audioReaderOutput,
+				writer: writer,
 				writerInput: audioWriterInput
 			)
 			try await videoDone
@@ -291,6 +293,7 @@ public enum ProxyTranscoder {
 			try await runVideoPhase(
 				reader: reader,
 				readerOutput: videoReaderOutput,
+				writer: writer,
 				writerInput: videoWriterInput,
 				adaptor: adaptor,
 				durationSeconds: durationSeconds,
@@ -330,92 +333,53 @@ public enum ProxyTranscoder {
 	private static func runVideoPhase(
 		reader: AVAssetReader,
 		readerOutput: AVAssetReaderOutput,
+		writer: AVAssetWriter,
 		writerInput: AVAssetWriterInput,
 		adaptor: AVAssetWriterInputPixelBufferAdaptor,
 		durationSeconds: Double,
 		onProgress: (@Sendable (Double) -> Void)?
 	) async throws {
-		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-			var finished = false
-			func finish(_ error: Error?) {
-				if finished { return }
-				finished = true
-				if let error {
-					continuation.resume(throwing: error)
-				} else {
-					continuation.resume()
-				}
+		try await WriterFeed.run(
+			writerInput, of: writer, label: "app.kneecap.proxy.video",
+			broken: { ProxyTranscodeError.writerFailed(writer.error) }
+		) {
+			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
+				if reader.status == .failed { throw ProxyTranscodeError.readerFailed(reader.error) }
+				return false
 			}
-
-			let queue = DispatchQueue(label: "app.kneecap.proxy.video")
-			writerInput.requestMediaDataWhenReady(on: queue) {
-				while writerInput.isReadyForMoreMediaData {
-					if reader.status != .reading {
-						writerInput.markAsFinished()
-						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error)
-							: nil)
-						return
-					}
-					guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
-						writerInput.markAsFinished()
-						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error)
-							: nil)
-						return
-					}
-					// Frames arrive from AVAssetReaderVideoCompositionOutput
-					// already upright and at the proxy's render size — append
-					// directly. (The old per-frame CoreImage transform+render
-					// at SOURCE resolution is what got the app jetsam-killed
-					// on device — see the reader-setup comment.)
-					guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
-					let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-					_ = adaptor.append(imageBuffer, withPresentationTime: pts)
-
-					if durationSeconds > 0 {
-						onProgress?(min(0.999, CMTimeGetSeconds(pts) / durationSeconds))
-					}
-				}
+			// Frames arrive from AVAssetReaderVideoCompositionOutput
+			// already upright and at the proxy's render size — append
+			// directly. (The old per-frame CoreImage transform+render
+			// at SOURCE resolution is what got the app jetsam-killed
+			// on device — see the reader-setup comment.)
+			guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
+			let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+			guard adaptor.append(imageBuffer, withPresentationTime: pts) else {
+				throw ProxyTranscodeError.writerFailed(writer.error)
 			}
+			if durationSeconds > 0 {
+				onProgress?(min(0.999, CMTimeGetSeconds(pts) / durationSeconds))
+			}
+			return true
 		}
 	}
 
 	private static func runAudioPhase(
 		reader: AVAssetReader,
 		readerOutput: AVAssetReaderTrackOutput,
+		writer: AVAssetWriter,
 		writerInput: AVAssetWriterInput
 	) async throws {
-		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-			var finished = false
-			func finish(_ error: Error?) {
-				if finished { return }
-				finished = true
-				if let error {
-					continuation.resume(throwing: error)
-				} else {
-					continuation.resume()
-				}
+		try await WriterFeed.run(
+			writerInput, of: writer, label: "app.kneecap.proxy.audio",
+			broken: { ProxyTranscodeError.writerFailed(writer.error) }
+		) {
+			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
+				if reader.status == .failed { throw ProxyTranscodeError.readerFailed(reader.error) }
+				return false
 			}
-
-			let queue = DispatchQueue(label: "app.kneecap.proxy.audio")
-			writerInput.requestMediaDataWhenReady(on: queue) {
-				while writerInput.isReadyForMoreMediaData {
-					if reader.status != .reading {
-						writerInput.markAsFinished()
-						finish(reader.status == .failed
-							? ProxyTranscodeError.readerFailed(reader.error)
-							: nil)
-						return
-					}
-					guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
-						writerInput.markAsFinished()
-						finish(nil)
-						return
-					}
-					_ = writerInput.append(sampleBuffer)
-				}
-			}
+			guard writerInput.append(sampleBuffer) else { throw ProxyTranscodeError.writerFailed(writer.error) }
+			return true
 		}
 	}
 

@@ -33,7 +33,7 @@ import UIKit
 /// no GUI Chrome/Safari to drive) — see the M9 handoff for exactly what
 /// running that other half requires.
 ///
-/// Run: `swiftc App/App/NativeExport/*.swift App/App/NativeMedia/MediaProbe.swift verify-export-pipeline/main.swift -o /tmp/verify-export-pipeline && /tmp/verify-export-pipeline App/App/Fixtures/kneecap-test-clip.mp4`
+/// Run: `swiftc App/App/NativeExport/*.swift App/App/NativeMedia/MediaProbe.swift App/App/NativeMedia/WriterFeed.swift verify-export-pipeline/main.swift -o /tmp/verify-export-pipeline && /tmp/verify-export-pipeline App/App/Fixtures/kneecap-test-clip.mp4`
 
 func fail(_ message: String) -> Never {
 	FileHandle.standardError.write("FAIL: \(message)\n".data(using: .utf8)!)

@@ -8,7 +8,7 @@ import CoreMedia
 /// streamed to disk with no full-file in-memory buffering, progress
 /// callbacks, cooperative cancellation, and a post-export integrity re-probe.
 ///
-/// Reuses the SAME reader/writer/`requestMediaDataWhenReady` shape as
+/// Reuses the SAME reader/writer/`WriterFeed` shape as
 /// `NativeMedia/ProxyTranscoder.swift` — but does NOT need that file's
 /// manual `CIContext.render` step, because `AVAssetReaderVideoCompositionOutput`
 /// already runs the video composition (custom transition compositor +
@@ -54,9 +54,9 @@ public enum EdlExportError: Error, CustomStringConvertible {
 /// Cooperative cancellation flag — plan M9 exit criterion "Cancel mid-export
 /// leaves no partial file and no leaked encoder." A plain lock-guarded
 /// `Bool` rather than `Task` cancellation because the video/audio drain
-/// loops below are driven by AVFoundation's own `requestMediaDataWhenReady`
-/// callback queues, not by cooperative Swift-concurrency checkpoints — this
-/// flag is polled at every iteration of those loops instead.
+/// loops below run on their own queues (`WriterFeed`), not at cooperative
+/// Swift-concurrency checkpoints — this flag is polled at every iteration of
+/// those loops instead, also while the writer has no room.
 public final class EdlExportHandle: @unchecked Sendable {
 	private let lock = NSLock()
 	private var _cancelled = false
@@ -255,6 +255,7 @@ public enum EdlExporter {
 					try await runPhase(
 						reader: reader,
 						readerOutput: videoOutput,
+						writer: writer,
 						writerInput: videoWriterInput,
 						handle: handle,
 						queueLabel: "app.kneecap.export.video",
@@ -268,6 +269,7 @@ public enum EdlExporter {
 						try await runPhase(
 							reader: reader,
 							readerOutput: audioOutput,
+							writer: writer,
 							writerInput: audioWriterInput,
 							isAudio: true,
 							handle: handle,
@@ -523,6 +525,7 @@ public enum EdlExporter {
 	private static func runPhase(
 		reader: AVAssetReader,
 		readerOutput: AVAssetReaderOutput,
+		writer: AVAssetWriter,
 		writerInput: AVAssetWriterInput,
 		isAudio: Bool = false,
 		handle: EdlExportHandle,
@@ -531,53 +534,25 @@ public enum EdlExporter {
 		totalSeconds: Double,
 		onProgress: (@Sendable (Double) -> Void)?
 	) async throws {
-		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-			var finished = false
-			func finish(_ error: Error?) {
-				if finished { return }
-				finished = true
-				if let error {
-					continuation.resume(throwing: error)
-				} else {
-					continuation.resume()
-				}
+		try await WriterFeed.run(
+			writerInput, of: writer, label: queueLabel,
+			stopped: { handle.isCancelled },
+			broken: { EdlExportError.writerFailed(describe(writer.error)) }
+		) {
+			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
+				if reader.status == .failed { throw EdlExportError.readerFailed(describe(reader.error)) }
+				return false
 			}
-
-			let queue = DispatchQueue(label: queueLabel)
-			writerInput.requestMediaDataWhenReady(on: queue) {
-				while writerInput.isReadyForMoreMediaData {
-					if handle.isCancelled {
-						writerInput.markAsFinished()
-						finish(nil)
-						return
-					}
-					if reader.status != .reading {
-						writerInput.markAsFinished()
-						finish(reader.status == .failed
-							? EdlExportError.readerFailed(Self.describe(reader.error))
-							: nil)
-						return
-					}
-					guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
-						writerInput.markAsFinished()
-						finish(reader.status == .failed
-							? EdlExportError.readerFailed(Self.describe(reader.error))
-							: nil)
-						return
-					}
-						if isAudio { Self.softLimit(sampleBuffer: sampleBuffer) }
-					guard writerInput.append(sampleBuffer) else {
-						writerInput.markAsFinished()
-						finish(EdlExportError.writerFailed("append failed"))
-						return
-					}
-					if let progressWeight, totalSeconds > 0 {
-						let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-						let fraction = min(0.97, (CMTimeGetSeconds(pts) / totalSeconds) * progressWeight)
-						onProgress?(fraction)
-					}
-				}
+			if isAudio { softLimit(sampleBuffer: sampleBuffer) }
+			guard writerInput.append(sampleBuffer) else {
+				throw EdlExportError.writerFailed("append failed: \(describe(writer.error))")
 			}
+			if let progressWeight, totalSeconds > 0 {
+				let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+				let fraction = min(0.97, (CMTimeGetSeconds(pts) / totalSeconds) * progressWeight)
+				onProgress?(fraction)
+			}
+			return true
 		}
 	}
 }

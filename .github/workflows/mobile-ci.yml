@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/verify-export-pipeline"
-          xcrun swiftc App/App/NativeExport/*.swift App/App/NativeMedia/MediaProbe.swift verify-export-pipeline/main.swift -o "$OUT"
+          xcrun swiftc App/App/NativeExport/*.swift App/App/NativeMedia/MediaProbe.swift App/App/NativeMedia/WriterFeed.swift verify-export-pipeline/main.swift -o "$OUT"
           "$OUT" App/App/Fixtures/kneecap-test-clip.mp4
 
       - name: Install Bun
