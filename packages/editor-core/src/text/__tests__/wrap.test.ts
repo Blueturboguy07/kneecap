@@ -21,7 +21,7 @@ describe("a long line of text wraps at the width of the project", () => {
 		expect(wrap("abc", 5)).toEqual(["a", "b", "c"]);
 	});
 	test("a bigger or a turned text uses the room that it has", () => {
-		const lines = (params: Record<string, number>) => {
+		const lines = (params: Record<string, number | string>) => {
 			const ctx = { save() {}, restore() {}, measureText: (line: string) => ({ width: line.length * 100 }) };
 			const element = { type: "text", params: { content: "ten letter", ...params } } as unknown as TextElement;
 			return measureTextElement({ element, canvasWidth: 1080, canvasHeight: 1920, localTime: 0, ctx: ctx as never }).lines;
@@ -29,5 +29,9 @@ describe("a long line of text wraps at the width of the project", () => {
 		expect(lines({})).toEqual(["ten letter"]);
 		expect(lines({ "transform.scaleX": 1.2 })).toEqual(["ten", "letter"]);
 		expect(lines({ "transform.scaleX": 1.8, "transform.rotate": 90 })).toEqual(["ten letter"]);
+		// Left: the line starts at the position of the text, in the middle of the video or near its left side.
+		expect(lines({ textAlign: "left" })).toEqual(["ten", "lette", "r"]);
+		expect(lines({ textAlign: "left", "transform.positionX": -500 })).toEqual(["ten letter"]);
+		expect(lines({ textAlign: "right", "transform.positionX": 500 })).toEqual(["ten letter"]);
 	});
 });

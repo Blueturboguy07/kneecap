@@ -4,6 +4,7 @@ import type { TextElement } from "@/timeline";
 import type { TextBackground } from "@/text/background";
 import { resolveNumberAtTime } from "@/animation/values";
 import { buildTransformFromParams } from "@/rendering";
+import { clamp } from "@/utils/math";
 import {
 	getTextVisualRect,
 } from "./layout";
@@ -63,21 +64,26 @@ export function getTextMeasurementContext():
 	throw new Error("Failed to create text measurement context");
 }
 
-/** The longest line through the middle of the canvas for the size and the turn of this text. A keyframe that makes the
- *  text bigger or turns it does not change the lines. */
+/** The room for a line: the canvas from side to side, through its middle, for the size and the turn of this text. A line
+ *  with the align Left starts at the position of the text, and one with Right ends there: it has the room up to the side of
+ *  the canvas, and at least half of the canvas. A keyframe that moves the text or makes it bigger does not change the lines. */
 function getMaxLineWidth({
 	element,
+	textAlign,
 	canvasWidth,
 	canvasHeight,
 }: {
 	element: TextElement;
+	textAlign: TextAlign;
 	canvasWidth: number;
 	canvasHeight: number;
 }): number {
-	const { scaleX, rotate } = buildTransformFromParams({ params: element.params });
+	const { scaleX, rotate, position } = buildTransformFromParams({ params: element.params });
 	const angle = (rotate * Math.PI) / 180;
 	const length = Math.min(canvasWidth / Math.abs(Math.cos(angle)), canvasHeight / Math.abs(Math.sin(angle)));
-	return length / Math.abs(scaleX);
+	const moved = position.x * Math.cos(angle) + position.y * Math.sin(angle);
+	const room = { left: length / 2 - moved, center: length, right: length / 2 + moved }[textAlign];
+	return clamp({ value: room, min: length / 2, max: length }) / Math.abs(scaleX);
 }
 
 export function measureTextElement({
@@ -97,7 +103,7 @@ export function measureTextElement({
 	const measuredLayout = measureTextLayout({
 		text,
 		canvasHeight,
-		maxWidth: getMaxLineWidth({ element, canvasWidth, canvasHeight }),
+		maxWidth: getMaxLineWidth({ element, textAlign: text.textAlign, canvasWidth, canvasHeight }),
 		ctx,
 	});
 
