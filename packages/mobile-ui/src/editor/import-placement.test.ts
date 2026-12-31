@@ -226,8 +226,8 @@ test("a text that a drag put on the cut belongs to the later clip", async () => 
 	await pickFilms({ lengths: [2.345, 3] });
 	putBeside({ tracks: { text: [["title", 70 / 30, 1]] } });
 	putLineAt(2.345);
-	await pickFilms({ lengths: [4] });
-	expect(beside()).toEqual({ title: 6.333 });
+	await pickFilms({ lengths: [4.12, 5.21] });
+	expect(beside()).toEqual({ title: 11.663 });
 });
 
 test("with transitions a text stays on the same picture of its clip", async () => {
@@ -266,6 +266,18 @@ test("a text stays on its clip when the row had a hole", async () => {
 	putLineAt(2);
 	expect(await pickFilms({ lengths: [3] })).toEqual([[0, 2], [2, 3], [5, 5]]);
 	expect(beside()).toEqual({ title: 6 });
+});
+
+// When two sounds lie over each other in one track, the exported film plays the rest of the first one too late.
+test("when a hole in the row closes, no text or sound slides over the one before it", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
+	setRetime({ editor, ref: { trackId: id, elementId: elements[0].id }, rate: 2, maintainPitch: false });
+	putBeside({ tracks: { text: [["title", 4.5, 1]], audio: [["voice 1", 0, 3], ["voice 2", 4, 2], ["voice 3", 7, 1]] } });
+	putLineAt(9);
+	expect(await pickFilms({ lengths: [3] })).toEqual([[0, 2], [2, 5], [7, 3]]);
+	expect(beside()).toEqual({ title: 2.5, "voice 1": 0, "voice 2": 3, "voice 3": 5 });
 });
 
 test("a film that the phone could not store leaves no black hole in the row", async () => {
