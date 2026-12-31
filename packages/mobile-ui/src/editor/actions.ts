@@ -814,9 +814,10 @@ export function insertTextElement({
 		raw: { params: { content, ...(fontSize && { fontSize }) } },
 		startTime: editor.playback.getCurrentTime(),
 	});
-	// Not bigger than the last text: "Add text" after "Start with text" fits the width too.
-	const last = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "text" ? track.elements : [])).at(-1);
-	if (last) create.params.fontSize = Math.min(Number(create.params.fontSize), Number(last.params.fontSize));
+	// Not bigger than the text on top: "Add text" after "Start with text" fits the width too.
+	const [top] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "text" ? track.elements : []));
+	const topSize = Number(top?.params.fontSize);
+	if (topSize < Number(create.params.fontSize)) create.params.fontSize = topSize;
 	const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "text" } });
 	editor.command.execute({ command });
 	const trackId = command.getTrackId();
