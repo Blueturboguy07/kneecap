@@ -392,8 +392,8 @@ pipeline:
   cross-fading the AUDIO under a transition too (not just the video).
 - `TransitionCompositor.swift` — a real custom `AVVideoCompositing`
   implementation (Apple's `AVCustomEdit`-pattern extension point), built
-  FIRST per plan §5 risk #4. Cross-fade via Core Image's own
-  `CIDissolveTransition` filter; a minimal effect pass (`"brightness"` via
+  FIRST per plan §5 risk #4. Cross-fade as in the preview: the next clip
+  gets visible over the last one, mixed in sRGB values; a minimal effect pass (`"brightness"` via
   `CIColorControls`, the one effect type in the frozen EDL v1 golden
   fixture) proves the extension point without over-building v1's effect
   surface.

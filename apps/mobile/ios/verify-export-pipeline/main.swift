@@ -688,13 +688,15 @@ let textOnlyFrame = try extractFrame(from: textOnlyURL, at: 2.0)
 check(fractionOfPixelsNearColor(textOnlyFrame, target: (0, 202, 224), tolerance: 60) > 0.0005, "the text shows in a text-only export")
 check(fractionOfPixelsNearColor(textOnlyFrame, target: tailBackground, tolerance: 40, yFraction: 0.80..<0.98) > 0.9, "a text-only export shows the canvas colour under the text")
 
-// --- 15. Two photos with a fade between them (up to 1.0.20 no export at all: -11841). Red 0-2 s, green 1.5-3.5 s. ---
+// --- 15. Two photos with a fade between them (up to 1.0.20 no export at all: -11841). Red 0-2 s, green 1.5-3.5 s.
+// The green one is wide. In the preview red stays above and below it until the end of the fade, and the middle of the fade
+// is the mean of both colors (up to 1.0.25 the film faded to the black bars, and its middle was brighter). ---
 print("== 15. A fade between two photos ==")
 var photoClips: [[String: Any]] = []
 var photoURLs: [String: URL] = [:]
-for (id, start, color) in [("red", 0.0, [200, 40, 40, 255]), ("green", 2.0, [40, 160, 40, 255])] as [(String, Double, [UInt8])] {
+for (id, start, height, color) in [("red", 0.0, 90, [200, 40, 40, 255]), ("green", 2.0, 44, [40, 160, 40, 255])] as [(String, Double, Int, [UInt8])] {
 	let url = workDir.appendingPathComponent("photo-\(id).png")
-	try writePNG(RGBAFrame(width: 160, height: 90, bytes: (0..<160 * 90).flatMap { _ in color }), to: url)
+	try writePNG(RGBAFrame(width: 160, height: height, bytes: (0..<160 * height).flatMap { _ in color }), to: url)
 	photoURLs[id] = url
 	var clip = clipDict(
 		id: id, assetId: id, start: t(start), duration: t(2.0), sourceStart: t(0), sourceEnd: t(2.0),
@@ -723,9 +725,14 @@ let photoURL = workDir.appendingPathComponent("photo-fade.mp4")
 let photoResult = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: photoJson), resolveAssetURL: { photoURLs[$0.assetId]! }, outputURL: photoURL, onProgress: { _ in })
 let photoSeconds = Double(photoResult.durationMicros) / 1_000_000
 check(abs(photoSeconds - 3.5) < 0.1, "two photos of 2 s with a fade of 0.5 s make 3.5 s (got \(String(format: "%.3f", photoSeconds)) s)")
-for (seconds, color) in [(1.0, (200, 40, 40)), (1.75, (120, 100, 40)), (3.0, (40, 160, 40))] as [(Double, (UInt8, UInt8, UInt8))] {
-	let near = fractionOfPixelsNearColor(try extractFrame(from: photoURL, at: seconds), target: color, tolerance: 45)
-	check(near > 0.9, "at \(seconds) s the photos have the color \(color) (fraction \(near))")
+for (seconds, middle, side) in [
+	(1.0, (200, 40, 40), (200, 40, 40)), (1.75, (120, 100, 40), (200, 40, 40)), (3.0, (40, 160, 40), (0, 0, 0)),
+] as [(Double, (UInt8, UInt8, UInt8), (UInt8, UInt8, UInt8))] {
+	let frame = try extractFrame(from: photoURL, at: seconds)
+	for (name, color, rows) in [("middle", middle, 0.3..<0.7), ("top", side, 0.0..<0.2)] {
+		let near = fractionOfPixelsNearColor(frame, target: color, tolerance: 20, yFraction: rows)
+		check(near > 0.9, "at \(seconds) s the \(name) has the color \(color) (fraction \(near))")
+	}
 }
 
 // --- 16. The switch "Maintain pitch" (up to 1.0.22 the film always kept the pitch). The fixture is a 440 Hz tone. Two
