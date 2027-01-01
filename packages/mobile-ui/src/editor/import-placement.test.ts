@@ -661,6 +661,45 @@ test("trim at the start gives the same as split and delete of the first part", a
 	expect(beginnings()).toEqual({ half: 1, layer: 1, sound: 1 });
 });
 
+test("split of a clip with a fade to the next clip: the fade stays between the two clips, with one Undo and one Redo", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	setMainTrackTransition({ editor, afterElementId: clipRef(0).elementId, kind: "fade", durationSec: 1, applyToAll: false });
+	const fades = () =>
+		editor.scenes.getActiveTransitions().map(({ afterElementId }) =>
+			editor.scenes.getActiveScene().tracks.main.elements.findIndex(({ id }) => id === afterElementId),
+		);
+	putLineAt(2);
+	splitAtPlayhead({ editor, ref: clipRef(0) });
+	expect(fades()).toEqual([1]);
+	editor.command.undo();
+	expect(fades()).toEqual([0]);
+	editor.command.redo();
+	expect(fades()).toEqual([1]);
+	// A new fade at the split is a second one, and a split of the last clip moves none.
+	setMainTrackTransition({ editor, afterElementId: clipRef(0).elementId, kind: "fade", durationSec: 1, applyToAll: false });
+	putLineAt(7);
+	splitAtPlayhead({ editor, ref: clipRef(2) });
+	expect(fades().sort()).toEqual([0, 1]);
+	expect(new Set(editor.scenes.getActiveTransitions().map(({ id }) => id)).size).toBe(2);
+});
+
+test("split, then a trim: two Undo and two Redo give the same clips and the same fade", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	setMainTrackTransition({ editor, afterElementId: clipRef(0).elementId, kind: "fade", durationSec: 1, applyToAll: false });
+	putLineAt(2);
+	splitAtPlayhead({ editor, ref: clipRef(0) });
+	trim(2, "end", 7);
+	const state = () => JSON.stringify([editor.scenes.getActiveScene().tracks.main.elements.map(({ id }) => id), editor.scenes.getActiveTransitions()]);
+	const after = state();
+	editor.command.undo();
+	editor.command.undo();
+	editor.command.redo();
+	editor.command.redo();
+	expect(state()).toBe(after);
+});
+
 test("trim at the start of a 2x clip with fades: things stay on the same picture, a title over the clip and long music stay", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [4, 8, 5] });

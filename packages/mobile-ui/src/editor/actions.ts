@@ -22,6 +22,7 @@ import {
 	UpdateProjectSettingsCommand,
 	TransitionsSnapshotCommand,
 	TracksSnapshotCommand,
+	BatchCommand,
 	type Command,
 } from "@kneecap/editor-core/commands";
 import { FONT_SIZE_SCALE_REFERENCE } from "@kneecap/editor-core/text/typography";
@@ -33,6 +34,7 @@ import {
 	calculateTotalDuration,
 	isVisualElement,
 	computeGroupResize,
+	moveTransition,
 	moveWithMainTrack,
 	type GroupResizeMember,
 } from "@kneecap/editor-core/timeline";
@@ -1505,11 +1507,15 @@ export async function cutDeadSpace({
 
 	const before = editor.scenes.getActiveScene().tracks;
 	const { fps } = editor.project.getActive().settings;
+	const cut = new TracksSnapshotCommand({
+		before,
+		after: applyDeadSpaceCutToTracks({ tracks: before, ref, pieces, fps }),
+	});
+	// The fade to the next clip goes to the last piece.
+	const fades = editor.scenes.getActiveTransitions();
+	const moved = moveTransition({ transitions: fades, from: ref.elementId, to: pieces[pieces.length - 1].id });
 	editor.command.execute({
-		command: new TracksSnapshotCommand({
-			before,
-			after: applyDeadSpaceCutToTracks({ tracks: before, ref, pieces, fps }),
-		}),
+		command: moved === fades ? cut : new BatchCommand([cut, new TransitionsSnapshotCommand({ before: fades, after: moved })]),
 	});
 	editor.selection.setSelectedElements({
 		elements: [{ trackId: ref.trackId, elementId: pieces[0].id }],
