@@ -44,6 +44,7 @@ import {
 	mediaTimeToSeconds,
 	roundFrameTicks,
 } from "@kneecap/editor-core/wasm";
+import { splitAnimationsAtTime } from "@kneecap/editor-core/animation";
 import { registerDefaultGraphics } from "@kneecap/editor-core/graphics";
 import { buildElementFromMedia } from "@kneecap/editor-core/timeline";
 import { rewriteCaptionWords } from "./caption-text";
@@ -218,7 +219,8 @@ export function duplicateSelected({ editor, refs }: { editor: EditorCore; refs: 
  * captions, sounds and layers go with their clips (`moveWithMainTrack`). A
  * left-edge trim additionally pins the clip's startTime (the in-point
  * changes, the clip stays glued to its previous neighbor — magnetic-timeline
- * semantics, not the desktop's slide-the-start behavior). Free-position
+ * semantics, not the desktop's slide-the-start behavior), and what is on the
+ * clip stays on the same picture, also its keyframes. Free-position
  * tracks keep their neighbor bounds and don't ripple.
  */
 export function commitElementTrim({
@@ -290,9 +292,9 @@ function previewUpdates({ before, after }: { before: SceneTracks; after: SceneTr
 	return all(before).flatMap(({ id: trackId, elements }) =>
 		elements.map((element) => {
 			const shown = next.get(element.id);
-			const { startTime, duration, trimStart, trimEnd } = shown ?? element;
+			const { startTime, duration, trimStart, trimEnd, animations } = shown ?? element;
 			const hidden = !shown || ("hidden" in element && element.hidden);
-			return { trackId, elementId: element.id, updates: { startTime, duration, trimStart, trimEnd, ...(element.type === "audio" ? {} : { hidden }) } };
+			return { trackId, elementId: element.id, updates: { startTime, duration, trimStart, trimEnd, animations, ...(shown?.type === "caption" ? { words: shown.words } : {}), ...(element.type === "audio" ? {} : { hidden }) } };
 		}),
 	);
 }
@@ -399,7 +401,11 @@ function computeTrimPatches({
 		};
 	}
 
-	const patched = isMainTrack ? { ...updates[0].patch, startTime: element.startTime } : updates[0].patch;
+	const isMainStart = isMainTrack && side === "left";
+	const patched: Partial<TimelineElement> = isMainTrack ? { ...updates[0].patch, startTime: element.startTime } : updates[0].patch;
+	if (isMainStart && element.animations) {
+		patched.animations = splitAnimationsAtTime({ animations: element.animations, splitTime: applied, shouldIncludeSplitBoundary: applied > 0 }).rightAnimations;
+	}
 	const after = isMainTrack
 		? moveWithMainTrack({
 				tracks,
@@ -408,6 +414,7 @@ function computeTrimPatches({
 					elements: tracks.main.elements.map((clip) => (clip.id === elementId ? applyElementUpdate({ element: clip, patch: patched, context: { tracks, trackId } }) : clip)),
 				} as typeof tracks.main),
 				fps,
+				trimmedStart: isMainStart ? elementId : undefined,
 			})
 		: undefined;
 

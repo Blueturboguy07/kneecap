@@ -1,7 +1,7 @@
 import type { FrameRate } from "opencut-wasm";
-import { clampAnimationsToDuration } from "@/animation";
+import { clampAnimationsToDuration, splitAnimationsAtTime } from "@/animation";
 import { COVER_SLACK_TICKS } from "@/timeline/transitions";
-import { isRetimableElement, type SceneTracks, type TimelineElement, type TimelineTrack, type VideoTrack } from "@/timeline";
+import { type CaptionElement, isRetimableElement, type SceneTracks, type TimelineElement, type TimelineTrack, type VideoTrack } from "@/timeline";
 import { addMediaTime, type MediaTime, mediaTime, roundMediaTime, TICKS_PER_SECOND, ZERO_MEDIA_TIME } from "@/wasm";
 
 export const MAIN_TRACK_NAME = "Main Track";
@@ -92,14 +92,16 @@ interface Placed {
 	start: number;
 	length: number;
 	front?: number;
+	/** The new times of the words of a caption that goes over the cut at the trimmed beginning of a clip. */
+	wordTime?: (time: number) => number;
 	/** The words of a caption get faster or slower with their clip. */
 	scaled?: boolean;
 	/** It lies fully on this clip, and the clip lost its end. `cutOff`: it lies on the part that went away. */
 	on?: { start: number; length: number; cutOff: boolean };
 	/** Its clip got shorter or went away, so it ends before the next one in its track, which stays on its own clip. */
 	gives?: boolean;
-	/** A caption that goes with a voice beside the row and not with its clip. */
-	withVoice?: boolean;
+	/** A caption that goes with a voice beside the row and not with its clip: the new end of this voice. */
+	withVoice?: number;
 }
 
 /** Less than this is too short to see or hear, so then all on the clip get shorter. */
@@ -111,8 +113,9 @@ const MIN_ROOM_TICKS = TICKS_PER_SECOND / 2;
  * video stays over the whole video.
  * - Speed: what starts on the clip stays on the same picture, and a text or caption gets shorter or longer with the clip.
  * - Delete: what lies fully on the clip goes with it. What goes over its end moves to the cut.
- * - Trim: what lies on the part that went away moves to the end of what is left, behind what was there. Captions stay with the
- *   words of the clip, so the captions of the words that went away go too.
+ * - Trim at the end: what lies on the part that went away moves to the end of what is left, behind what was there.
+ * - Trim at the beginning: what starts on the clip stays on the same picture. What lies fully on the part that went away goes
+ *   with it. What ends after it loses its own beginning, but a song from the first picture on keeps it.
  * - New order: a text ends where the clips below it no longer follow each other. A sound runs up to the next one.
  * A text or caption over a cut ends with its picture when that comes earlier, so it does not push what comes after it. A
  * sound or a film keeps its own length, but nothing that ended with the row goes over its new end.
@@ -122,10 +125,13 @@ export function moveWithMainTrack({
 	tracks,
 	main,
 	fps,
+	trimmedStart,
 }: {
 	tracks: SceneTracks;
 	main: VideoTrack;
 	fps: FrameRate;
+	/** The clip that got a new beginning by a trim. */
+	trimmedStart?: string;
 }): SceneTracks {
 	const newClips = new Map(main.elements.map((clip) => [clip.id, clip]));
 	// A drag puts an element on the frame that is nearest to the cut: that can be up to half a frame before it.
@@ -142,22 +148,29 @@ export function moveWithMainTrack({
 		// A deleted clip leaves its place to the one after it.
 		const place = next ?? oldRow.slice(index).flatMap(({ id }) => newClips.get(id) ?? [])[0];
 		const speed = next && rateOf(next) !== rateOf(clip) ? next.duration / clip.duration : null;
-		return { clip, next, index, speed, start: place?.startTime ?? newEnd, length: next?.duration ?? 0 };
+		// How much of the beginning the trim cut away. Less than 0: the person pulled it out again.
+		const head = next && clip.id === trimmedStart ? clip.duration - next.duration : 0;
+		return { clip, next, index, speed, head, start: place?.startTime ?? newEnd, length: next?.duration ?? 0 };
 	});
+	const cut = row.find(({ head }) => head !== 0);
 	type Clip = (typeof row)[number];
 	const sameLength = ({ clip, length }: Clip) => length === clip.duration;
 	const clipAt = (time: number) => row.filter(({ clip }) => clip.startTime - halfFrame < time).at(-1);
 
-	/** How much of the beginning of a talking clip went away: its captions come earlier by this time. */
-	const headOf = ({ clip, next }: Clip) => (next?.type === "video" ? (next.trimStart - clip.trimStart) / rateOf(clip) : 0);
 	/** The new time of a time of the old row that belongs to this clip. */
-	const timeOn = ({ clip, start, length, speed }: Clip, { time, head = 0 }: { time: number; head?: number }) => {
+	const timeOn = ({ clip, start, length, speed, head }: Clip, { time }: { time: number }) => {
 		const onClip = between({ time: time - clip.startTime, max: clip.duration });
 		const moved = speed === null ? between({ time: onClip - head, max: length }) : roundMediaTime({ time: onClip * speed });
 		return start + moved + (time - clip.startTime - onClip);
 	};
+	/** What covers a clip also covers it when the clip gets longer. Captions, sounds and films stay as long as they are. */
+	const covers = ({ element, clip }: { element: TimelineElement; clip: RowClip }) => {
+		// Two texts on a clip of one frame: each is half a frame long, so none of them covers it.
+		const slack = cut ? Math.min(halfFrame, clip.duration / 4) : halfFrame;
+		return element.type !== "caption" && !isRetimableElement(element) && element.startTime <= clip.startTime + slack && endOf(element) >= endOf(clip) - slack;
+	};
 	/** Where a text ends that goes from `first` to `last`. */
-	const endFrom = ({ element, first, last, head }: { element: TimelineElement; first: Clip; last: Clip; head: number }) => {
+	const endFrom = ({ element, first, last }: { element: TimelineElement; first: Clip; last: Clip }) => {
 		const end = endOf(element);
 		if (newOrder) {
 			let here = first;
@@ -168,9 +181,8 @@ export function moveWithMainTrack({
 			}
 			return here === last ? timeOn(last, { time: end }) : here.start + here.length;
 		}
-		// What covers a clip up to its end also covers it when the clip gets longer.
-		const covers = element.type !== "caption" && element.startTime <= last.clip.startTime + halfFrame && end >= endOf(last.clip) - halfFrame;
-		return covers && last.speed === null && last.next ? last.start + last.length + end - endOf(last.clip) : timeOn(last, { time: end, head });
+		const grows = covers({ element, clip: last.clip }) && last.speed === null && last.next;
+		return grows ? last.start + last.length + end - endOf(last.clip) : timeOn(last, { time: end });
 	};
 
 	const place = ({ element, sounds }: { element: TimelineElement; sounds: Map<TimelineElement, TimelineElement | undefined> }): Placed | null => {
@@ -178,13 +190,14 @@ export function moveWithMainTrack({
 		const end = endOf(element);
 		const first = clipAt(startTime);
 		if (!first) return { element, start: startTime, length: duration };
-		if (!added) {
+		const isCaption = element.type === "caption";
+		// At a trim of the beginning a caption stays with its words, also when it is the only one or lies behind the film.
+		if (!added && !(cut && isCaption)) {
 			if (startTime <= halfFrame && Math.abs(end - oldEnd) <= COVER_SLACK_TICKS) {
 				return { element, start: startTime, length: newEnd ? duration + newEnd - oldEnd : duration };
 			}
 			if (startTime >= oldEnd - halfFrame) return { element, start: startTime + newEnd - oldEnd, length: duration };
 		}
-		const isCaption = element.type === "caption";
 		if (isCaption && isSilent(first.clip)) {
 			// The words come from a voice beside the row, so the caption goes with the voice: not with a short sound below its first
 			// word, and not with the music, which is longer than the voice.
@@ -192,9 +205,14 @@ export function moveWithMainTrack({
 			const [sound] = [...sounds.keys()].filter((sound) => heard(sound) * 2 >= duration).sort((a, b) => heard(b) - heard(a) || a.duration - b.duration);
 			if (sound) {
 				const moved = sounds.get(sound);
-				const start = startTime + (moved?.startTime ?? 0) - sound.startTime;
-				const length = moved ? Math.min(duration, endOf(moved) + Math.max(0, end - endOf(sound)) - start) : 0;
-				return length > 0 ? { element, start, length, gives: true, withVoice: true } : null;
+				if (!moved) return null;
+				// What the trim cut away from the beginning of the voice is gone from the caption too.
+				const lost = (moved.trimStart - sound.trimStart) / rateOf(sound);
+				const said = startTime + moved.startTime - sound.startTime - lost;
+				const isCut = cut && cut.head > 0 && (lost > 0 || startTime > cut.clip.startTime - halfFrame);
+				const start = isCut ? Math.max(said, cut.start) : said;
+				const length = Math.min(said + duration, endOf(moved) + Math.max(0, end - endOf(sound))) - start;
+				return length > 0 ? { element, start, length, front: start - said, gives: true, withVoice: endOf(moved) } : null;
 			}
 		}
 		const endClip = clipAt(end) ?? first;
@@ -203,20 +221,33 @@ export function moveWithMainTrack({
 		const last = before && endClip !== first && end <= endClip.clip.startTime + halfFrame && endClip.clip.startTime <= endOf(before.clip) + halfFrame ? before : endClip;
 		const inside = end <= endOf(last.clip) + halfFrame;
 		if (inside && row.slice(first.index, last.index + 1).every(({ next }) => !next)) return null;
+		if (last === first && first.head > 0 && end <= first.clip.startTime + first.head + halfFrame) return null;
 
-		const head = isCaption ? headOf(first) : 0;
-		const start = timeOn(first, { time: startTime, head });
-		const shorter = first.next && first.speed === null && first.length < first.clip.duration;
+		// Music that goes on behind the film lies over the whole film too.
+		const isLonger = !isCaption && startTime <= halfFrame && end > oldEnd;
+		// A song from the first picture on keeps its beginning. A sound that ends with the clip is the sound of the clip, and one
+		// without its own beginning lost it at an earlier trim: both belong to the picture.
+		const clipEnd = endOf(first.clip);
+		const isSong = element.type === "audio" && startTime <= halfFrame && (end > clipEnd + halfFrame || (!element.trimStart && end < clipEnd - halfFrame));
+		const head = isLonger || isSong || (first.head < 0 && covers({ element, clip: first.clip })) ? 0 : first.head;
+		const front = Math.max(0, head - (startTime - first.clip.startTime));
+		const lost = head > 0 ? front : 0;
+		const start = lost ? first.start : timeOn({ ...first, head }, { time: startTime });
+		const shorter = first.next && first.speed === null && !first.head && first.length < first.clip.duration;
 		const cutOff = first.speed === null && start >= first.start + first.length;
 		const on = shorter && inside && last === first ? { start: first.start, length: first.length, cutOff } : undefined;
-		const gives = first.speed === null && first.length < first.clip.duration;
-		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration, on, gives };
-		const change = endFrom({ element, first, last, head: last === first ? head : 0 }) - start - duration;
-		const mayGrow = !newOrder && !(sameLength(first) && sameLength(last));
+		const isOverCut = cut !== undefined && first.index < cut.index && end > cut.clip.startTime + halfFrame;
+		const gives = (first.speed === null && first.length < first.clip.duration) || (isOverCut && cut.head > 0);
+		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration - lost, front: lost, on, gives };
+		const change = endFrom({ element, first, last }) - start - duration;
+		// On a silent clip the words come from a voice beside the row, and that does not move with the picture.
+		const isVoiceOver = isCaption && isOverCut && isSilent(cut.clip);
+		const mayGrow = !newOrder && !isVoiceOver && (isOverCut || !(sameLength(first) && sameLength(last)));
 		const length = duration + (mayGrow ? change : Math.min(0, change));
 		if (length <= 0) return null;
-		const front = cutOff ? endOf(first.clip) - startTime : Math.max(0, head - (startTime - first.clip.startTime));
-		return { element, start, length, front, scaled: first.speed !== null || last.speed !== null, on, gives };
+		const wordTime = isCaption && isOverCut && !isVoiceOver ? (time: number) => (time < cut.clip.startTime ? time : timeOn(clipAt(time) ?? cut, { time })) : undefined;
+		const words = cutOff ? endOf(first.clip) - startTime : front;
+		return { element, start, length, front: isCaption ? words : lost, wordTime, scaled: first.speed !== null || last.speed !== null, on, gives };
 	};
 
 	const move = <TTrack extends TimelineTrack>(track: TTrack, sounds = new Map<TimelineElement, TimelineElement | undefined>()): TTrack => {
@@ -270,7 +301,8 @@ export function moveWithMainTrack({
 		let until = newEnd;
 		for (const item of [...placed].reverse()) {
 			if (!newEnd || (newEnd === oldEnd && !newOrder)) break;
-			if (!endsWithRow(item)) continue;
+			// A voice that goes on behind the film keeps its captions.
+			if (!endsWithRow(item) || (cut && item.withVoice && item.withVoice > newEnd + halfFrame)) continue;
 			const limit = until + (until === newEnd ? Math.max(0, endOf(item.element) - oldEnd) : 0);
 			if (item.start + item.length > limit) {
 				if (limit - item.start < 2 * halfFrame) item.start = Math.max(0, limit - item.length);
@@ -297,22 +329,28 @@ function isSilent(clip: RowClip): boolean {
 }
 
 /** The element at its new start and with its new length. The words of a caption keep their place in it. */
-function withTimes({ element, start, length, front = 0, scaled }: Placed): TimelineElement {
+function withTimes({ element: old, start, length, front = 0, wordTime, scaled }: Placed): TimelineElement {
+	const element = wordTime && old.type === "caption" ? { ...old, words: wordsAt({ caption: old, wordTime }) } : old;
 	const startTime = mediaTime({ ticks: Math.round(start) });
 	const duration = mediaTime({ ticks: Math.max(1, Math.round(length)) });
 	if (duration === element.duration) return startTime === element.startTime ? element : { ...element, startTime };
-	const animations = clampAnimationsToDuration({ animations: element.animations, duration });
+	// What lost its beginning goes on at the same place of its keyframes and of its file.
+	const rest = front > 0 ? splitAnimationsAtTime({ animations: element.animations, splitTime: mediaTime({ ticks: Math.round(front) }) }).rightAnimations : element.animations;
+	const animations = clampAnimationsToDuration({ animations: rest, duration });
 	const cut = { ...element, startTime, duration, animations };
 	if (isRetimableElement(cut)) {
 		// A sound cannot get longer than its file.
-		const trimEnd = element.trimEnd + (element.duration - duration) * rateOf(element);
-		if (trimEnd >= 0) return { ...cut, trimEnd: roundMediaTime({ time: trimEnd }) };
+		const fileFront = Math.round(front * rateOf(element));
+		const trimStart = mediaTime({ ticks: element.trimStart + fileFront });
+		const trimEnd = element.trimEnd + (element.duration - duration) * rateOf(element) - fileFront;
+		if (trimEnd >= 0 || front > 0) return { ...cut, trimStart, trimEnd: roundMediaTime({ time: Math.max(0, trimEnd) }) };
 		return { ...cut, trimEnd: ZERO_MEDIA_TIME, duration: roundMediaTime({ time: element.duration + element.trimEnd / rateOf(element) }) };
 	}
 	if (cut.type !== "caption") return cut;
 	if (!scaled) {
 		const trimStart = mediaTime({ ticks: element.trimStart + Math.round(front) });
-		return { ...cut, trimStart, trimEnd: mediaTime({ ticks: Math.max(0, element.trimEnd + element.duration - duration - Math.round(front)) }) };
+		const trimEnd = wordTime ? element.trimEnd : mediaTime({ ticks: Math.max(0, element.trimEnd + element.duration - duration - Math.round(front)) });
+		return { ...cut, trimStart, trimEnd };
 	}
 	const scale = (time: MediaTime) => roundMediaTime({ time: time * (duration / element.duration) });
 	return {
@@ -321,4 +359,16 @@ function withTimes({ element, start, length, front = 0, scaled }: Placed): Timel
 		trimEnd: scale(element.trimEnd),
 		words: cut.words.map((word) => ({ ...word, startTime: scale(word.startTime), endTime: scale(word.endTime) })),
 	};
+}
+
+/** The words of a caption over the cut: each word stays with its clip, and the words of the part that went away go. */
+function wordsAt({ caption, wordTime }: { caption: CaptionElement; wordTime: (time: number) => number }) {
+	const offset = caption.startTime - caption.trimStart;
+	const at = (time: number) => Math.round(wordTime(time + offset)) - offset;
+	return caption.words.flatMap((word) => {
+		const startTime = at(word.startTime);
+		const endTime = Math.min(startTime + word.endTime - word.startTime, at(word.endTime));
+		if (endTime <= startTime && word.endTime > word.startTime) return [];
+		return { ...word, startTime: mediaTime({ ticks: startTime }), endTime: mediaTime({ ticks: endTime }) };
+	});
 }
