@@ -4,7 +4,7 @@ import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
 import { getNativeBridge, type NativeBridge } from "@kneecap/native-bridge";
 import { storageService } from "../../../editor-core/src/services/storage/service";
-import { endSpeedChange, importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
+import { closeMainRow, endSpeedChange, importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
 
 const SECOND = 120_000;
 let bridge: NativeBridge;
@@ -373,4 +373,26 @@ test("Speed back to normal in a project of 1.0.21 with a hole: each text is on i
 	speed({ clip: 0, rates: [1] });
 	expect(mainRow()).toEqual([[0, 4], [4, 5]]);
 	expect(beside()).toEqual({ one: 0, two: 4 });
+});
+
+// The film has the clips one after the other. Up to 1.0.22 the preview of such a project was black in the hole, and the texts of its film came late.
+test.each<[string, number, number[][], Record<string, number>]>([
+	["a hole of 1.0.21", 2, [[0, 2], [2, 5], [7, 2]], { on: 1, next: 2, song: 0, sound: 3, layer: 7.5, after: 9 }],
+	["a clip under another one", 0.5, [[0, 8], [8, 5], [13, 2]], { on: 1, next: 8, song: 0, sound: 9, layer: 13.5, after: 15 }],
+])("an old project opens with its row closed: %s", async (_, rate, row, starts) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5, 2] });
+	putBeside({ tracks: { text: [["on", 1, 1], ["next", 4, 1], ["after", 11, 1]], audio: [["song", 0, 2], ["sound", 5, 1]], video: [["layer", 9.5, 1]] } });
+	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
+	editor.timeline.updateElementRetime({ trackId: id, elementId: elements[0].id, retime: { rate, maintainPitch: false } });
+	const old = editor.scenes.getActiveScene().tracks;
+	closeMainRow({ editor });
+	expect(mainRow()).toEqual(row);
+	expect(beside()).toEqual(starts);
+	const closed = editor.scenes.getActiveScene().tracks;
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(old);
+	editor.command.redo();
+	closeMainRow({ editor });
+	expect(editor.scenes.getActiveScene().tracks).toEqual(closed);
 });

@@ -128,18 +128,13 @@ public enum CompositionBuilder {
 		// tracks are required once transitions introduce overlap.
 		let videoLaneA = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
 		let videoLaneB = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-		let audioLaneA = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-		let audioLaneB = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-		guard let videoLaneA, let videoLaneB, let audioLaneA, let audioLaneB else {
+		guard let videoLaneA, let videoLaneB, let audioLaneA = AudioLane(composition), let audioLaneB = AudioLane(composition) else {
 			throw CompositionBuilderError.noMainTrack
 		}
 
 		var mainTrackIDs: [String: CMPersistentTrackID] = [:]
 		var sourceFrameShapes: [String: CGSize] = [:]
-		var audioRampInstructions: [AVMutableAudioMixInputParameters] = []
-		let audioParamsA = AVMutableAudioMixInputParameters(track: audioLaneA)
-		let audioParamsB = AVMutableAudioMixInputParameters(track: audioLaneB)
-		audioRampInstructions = [audioParamsA, audioParamsB]
+		let audioRampInstructions = audioLaneA.allParams + audioLaneB.allParams
 
 		for (i, clip) in sortedMainClips.enumerated() {
 			guard let placement = placementByClipId[clip.clipId], let assetId = clip.assetId else { continue }
@@ -159,8 +154,7 @@ public enum CompositionBuilder {
 			}
 
 			let lane = i % 2 == 0 ? videoLaneA : videoLaneB
-			let audioLane = i % 2 == 0 ? audioLaneA : audioLaneB
-			let audioParams = i % 2 == 0 ? audioParamsA : audioParamsB
+			let (audioLane, audioParams) = (i % 2 == 0 ? audioLaneA : audioLaneB).forClip(clip)
 
 			let sourceDurationTicks = max(0, clip.sourceEndTicks - clip.sourceStartTicks)
 			let sourceRange = EdlTime.cmTimeRange(
@@ -214,12 +208,12 @@ public enum CompositionBuilder {
 			)
 			if !outgoingClip.muted {
 				let outVol = Float(dbToLinear(outgoingClip.volumeDb))
-				audioParamsFor(index: window.outgoingIndex, a: audioParamsA, b: audioParamsB)
+				(window.outgoingIndex % 2 == 0 ? audioLaneA : audioLaneB).forClip(outgoingClip).params
 					.setVolumeRamp(fromStartVolume: outVol, toEndVolume: 0, timeRange: windowRange)
 			}
 			if !incomingClip.muted {
 				let inVol = Float(dbToLinear(incomingClip.volumeDb))
-				audioParamsFor(index: window.incomingIndex, a: audioParamsA, b: audioParamsB)
+				(window.incomingIndex % 2 == 0 ? audioLaneA : audioLaneB).forClip(incomingClip).params
 					.setVolumeRamp(fromStartVolume: 0, toEndVolume: inVol, timeRange: windowRange)
 			}
 		}
@@ -229,10 +223,10 @@ public enum CompositionBuilder {
 		// sequential insert per clip suffices.
 		var bgmMixParams: [AVMutableAudioMixInputParameters] = []
 		for track in edl.tracks where track.kind == "audio" {
-			guard let compTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
-			let params = AVMutableAudioMixInputParameters(track: compTrack)
+			guard let audioLane = AudioLane(composition) else { continue }
 			for clip in track.clips where clip.kind == "audio" {
 				guard let assetId = clip.assetId, !clip.muted else { continue }
+				let (compTrack, params) = audioLane.forClip(clip)
 				let avAsset = try loadAsset(assetId)
 				let assetTracks = try await avAsset.load(.tracks)
 				guard let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) else { continue }
@@ -250,7 +244,7 @@ public enum CompositionBuilder {
 				}
 				params.setVolume(Float(dbToLinear(clip.volumeDb)), at: insertAt)
 			}
-			bgmMixParams.append(params)
+			bgmMixParams += audioLane.allParams
 		}
 
 		// Overlay (PiP) VIDEO clips — round 19: one composition video lane per
@@ -265,8 +259,7 @@ public enum CompositionBuilder {
 			let videoClips = track.clips.filter { $0.kind == "video" && !$0.hidden }
 			guard !videoClips.isEmpty else { continue }
 			guard let lane = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
-			var audioLane: AVMutableCompositionTrack?
-			var audioParams: AVMutableAudioMixInputParameters?
+			var overlayAudioLane: AudioLane?
 
 			for clip in videoClips {
 				guard let assetId = clip.assetId else { continue }
@@ -291,11 +284,8 @@ public enum CompositionBuilder {
 				sourceFrameShapes[clip.clipId] = try await frameShape(of: videoTrack)
 
 				if !clip.muted, let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) {
-					if audioLane == nil {
-						audioLane = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-						if let audioLane { audioParams = AVMutableAudioMixInputParameters(track: audioLane) }
-					}
-					if let audioLane, let audioParams {
+					if overlayAudioLane == nil { overlayAudioLane = AudioLane(composition) }
+					if let (audioLane, audioParams) = overlayAudioLane?.forClip(clip) {
 						try audioLane.insertTimeRange(sourceRange, of: audioTrack, at: insertAt)
 						if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
 							audioLane.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
@@ -304,7 +294,7 @@ public enum CompositionBuilder {
 					}
 				}
 			}
-			if let audioParams { overlayAudioParams.append(audioParams) }
+			overlayAudioParams += overlayAudioLane?.allParams ?? []
 		}
 
 		let audioMix = AVMutableAudioMix()
@@ -500,12 +490,28 @@ public enum CompositionBuilder {
 		)
 	}
 
-	private static func audioParamsFor(
-		index: Int,
-		a: AVMutableAudioMixInputParameters,
-		b: AVMutableAudioMixInputParameters
-	) -> AVMutableAudioMixInputParameters {
-		index % 2 == 0 ? a : b
+	/// One lane of sound. AVFoundation has one pitch rule for a whole track, so a lane is two tracks: one for the clips
+	/// that keep their pitch, and one for the clips with a changed speed and "Maintain pitch" off. The pitch of these
+	/// follows the speed, as in the preview and on Android. A track that gets no clip is dropped with the empty lanes.
+	private struct AudioLane {
+		typealias Track = (track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters)
+		private let keepsPitch: Track
+		private let followsSpeed: Track
+
+		init?(_ composition: AVMutableComposition) {
+			guard let keep = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid),
+				  let follow = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+			else { return nil }
+			keepsPitch = (keep, AVMutableAudioMixInputParameters(track: keep))
+			followsSpeed = (follow, AVMutableAudioMixInputParameters(track: follow))
+			followsSpeed.params.audioTimePitchAlgorithm = .varispeed
+		}
+
+		var allParams: [AVMutableAudioMixInputParameters] { [keepsPitch.params, followsSpeed.params] }
+
+		func forClip(_ clip: EdlClip) -> Track {
+			clip.maintainPitch || clip.speed.numerator == clip.speed.denominator ? keepsPitch : followsSpeed
+		}
 	}
 
 	static func dbToLinear(_ db: Double) -> Double {

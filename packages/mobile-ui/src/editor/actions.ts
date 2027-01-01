@@ -735,6 +735,26 @@ export function setRetime({
 	speedStep = { elementId, command: editor.command.getLastCommand() };
 }
 
+/**
+ * A project of 1.0.20 or 1.0.21 can have a hole in the main row, or a clip under another one: there the later clips did not
+ * follow after Speed. The film has the clips one after the other all the same, so its texts came late and it ended in black.
+ * The row closes when the project opens, and the texts, captions, sounds and layers move with their clips. One Undo brings
+ * the old times back.
+ */
+export function closeMainRow({ editor }: { editor: EditorCore }): void {
+	const clips = editor.scenes.getActiveSceneOrNull()?.tracks.main.elements ?? [];
+	const row = [...clips].sort((a, b) => a.startTime - b.startTime);
+	const { fps } = editor.project.getActive().settings;
+	const halfFrame = (TICKS_PER_SECOND * fps.denominator) / fps.numerator / 2;
+	let end = 0;
+	const closed = row.every((clip) => {
+		const onTime = Math.abs(clip.startTime - end) <= halfFrame;
+		end += clip.duration;
+		return onTime;
+	});
+	if (!closed) commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id), moveBeside: true });
+}
+
 export function toggleReversed({ editor, ref }: { editor: EditorCore; ref: ElementRef }): void {
 	const element = getElement({ editor, ref });
 	if (!element) return;

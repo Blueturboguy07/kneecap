@@ -230,6 +230,25 @@ describe("buildEdl", () => {
 		expect(buildFixtureEdl().transitions).toEqual([]);
 	});
 
+	test("a title up to the end of the last clip has the length that it has in the film", () => {
+		const scene = {
+			...buildFixtureScene(),
+			transitions: [{ id: "tr-1", afterElementId: "clip-a", kind: "fade", duration: 24_000 as never }],
+		};
+		const title = scene.tracks.overlay[0].elements[0];
+		title.duration = (480_000 - title.startTime) as never;
+		const edl = buildEdl({
+			project: buildFixtureProject(),
+			scene,
+			mediaAssets: buildFixtureMediaAssets(),
+			output: FIXTURE_OUTPUT,
+			resolveAsset: fixtureAssetResolver,
+		});
+		const clip = edl.tracks.flatMap((track) => track.clips).find(({ clipId }) => clipId === "clip-title");
+		expect([clip?.startTicks, clip?.durationTicks]).toEqual([60_000, 480_000 - 60_000 - 24_000]);
+		expect(edl.overlays.find((overlay) => overlay.clipId === "clip-title")?.durationTicks).toBe(396_000);
+	});
+
 	test("emits scene transitions (round 17: the producer is live), dropping dormant ones", () => {
 		const scene = {
 			...buildFixtureScene(),

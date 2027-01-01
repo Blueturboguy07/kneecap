@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.kneecap.app.test.R
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,7 +55,8 @@ class MediaPipelineInstrumentedTest {
 		// — copy the fixture out of res/raw once per test, mirroring what
 		// MediaImporter itself produces from a picked content:// Uri.
 		copiedClip = File(context.cacheDir, "test_clip_${System.nanoTime()}.mp4")
-		context.resources.openRawResource(R.raw.test_clip).use { input ->
+		// The clip is in the test app: the main app has another file, or none, with this number.
+		InstrumentationRegistry.getInstrumentation().context.resources.openRawResource(R.raw.test_clip).use { input ->
 			copiedClip.outputStream().use { output -> input.copyTo(output) }
 		}
 	}
@@ -131,7 +133,7 @@ class MediaPipelineInstrumentedTest {
 		// same shape (openInputStream-able, not a plain file) as a real
 		// content://... URI from the Photo Picker/SAF/camera intent.
 		val resourceUri = Uri.parse(
-			"android.resource://${context.packageName}/${R.raw.test_clip}",
+			"android.resource://${InstrumentationRegistry.getInstrumentation().context.packageName}/${R.raw.test_clip}",
 		)
 
 		val imported = MediaImporter.importInto(context, resourceUri)

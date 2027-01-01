@@ -52,6 +52,7 @@ export type {
 // ======================== Panels/toolbars/export (M8) ========================
 export { EditorShell } from "./components/editor/editor-shell";
 export {
+	closeMainRow,
 	toEdlMediaAssets,
 	buildNativeEdlAssetResolver,
 	createTextProject,

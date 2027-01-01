@@ -86,11 +86,13 @@ export function EditPanel({
 					<ParamRow
 						label="Speed"
 						value={rate}
-						min={MIN_RETIME_RATE}
+						// From 0 in steps of 0.05, so 0.50x, 1.00x and 2.00x are exact. The left end is the slowest speed.
+						min={0}
 						max={MAX_RETIME_RATE}
 						step={0.05}
+						catchAt={1}
 						formatValue={(v) => `${v.toFixed(2)}x`}
-						onChange={(v) => onSetSpeed({ rate: v, maintainPitch })}
+						onChange={(v) => onSetSpeed({ rate: Math.max(MIN_RETIME_RATE, v), maintainPitch })}
 						onCommit={onSpeedDone}
 					/>
 					<ToggleRow

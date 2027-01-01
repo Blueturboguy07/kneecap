@@ -19,6 +19,7 @@ import type {
 } from "@/animation/types";
 import { TICKS_PER_SECOND, mediaTimeFromSeconds } from "@/wasm";
 import { clampRetimeRate } from "@/retime/rate";
+import { applyTransitionsToSceneTracks } from "@/timeline/transitions";
 import {
 	buildTransformFromParams,
 	readBlendModeFromParams,
@@ -532,6 +533,11 @@ export function buildEdl({
 	});
 	const canvas = isIdentityScale(spatial) ? projectCanvas : outputResolution;
 
+	// Both phones move the start of a text to its time in the film, but they keep its length. So the length of the film goes
+	// out here: a title over the whole video ends with the last clip, as in the preview.
+	const film = applyTransitionsToSceneTracks({ tracks: scene.tracks, transitions: scene.transitions });
+	const filmDurations = new Map(film.overlay.flatMap<TimelineElement>((track) => track.elements).map((element) => [element.id, element.duration]));
+
 	const tracks: EdlTrack[] = orderTracks({ tracks: scene.tracks }).map(
 		({ track, kind, zIndex }) => {
 			const flags = trackFlags({ track });
@@ -541,7 +547,7 @@ export function buildEdl({
 						? a.startTime - b.startTime
 						: a.id.localeCompare(b.id),
 				)
-				.map((element) => buildClip({ element, spatial }));
+				.map((element) => buildClip({ element: { ...element, duration: filmDurations.get(element.id) ?? element.duration }, spatial }));
 
 			return {
 				trackId: track.id,
