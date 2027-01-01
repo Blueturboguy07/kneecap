@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -390,6 +392,15 @@ class ExportGoldenFrameInstrumentedTest {
             assertEquals("after the fade", "green", colorAt(2.3, 160, 250))
         } finally {
             retriever.release()
+        }
+        // The codec of the project. Up to 1.0.21 a film that starts with a picture was H.265.
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(outputFile.absolutePath)
+            val types = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) }
+            assertEquals(listOf(MediaFormat.MIMETYPE_VIDEO_AVC), types)
+        } finally {
+            extractor.release()
         }
     }
 

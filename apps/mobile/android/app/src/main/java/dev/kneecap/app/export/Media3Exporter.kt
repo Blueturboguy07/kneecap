@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaCodecInfo
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.MimeTypes
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EncoderSelector
@@ -81,6 +82,7 @@ object Media3Exporter {
                 runExport(
                     context = context,
                     composition = composition,
+                    videoMimeType = videoMimeType(edl.output.videoCodec),
                     outputFile = outputFile,
                     mainHandler = mainHandler,
                     useSoftwareEncoder = false,
@@ -107,9 +109,15 @@ object Media3Exporter {
         }
     }
 
+    /** The codec that the project asks for, as on the iPhone. Without it media3 takes H.265 for each film that starts with
+     *  a picture, and a phone that has only a small H.265 encoder makes a small film (288 x 512 in place of 480 x 854). */
+    private fun videoMimeType(codec: String): String =
+        if (codec.lowercase() in setOf("hevc", "h265")) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+
     private fun runExport(
         context: Context,
         composition: Composition,
+        videoMimeType: String,
         outputFile: File,
         mainHandler: Handler,
         useSoftwareEncoder: Boolean,
@@ -131,6 +139,7 @@ object Media3Exporter {
             // this is the only reachable place to do it.
             .setAudioMixerFactory(LimitingAudioMixer.Factory())
             .setEncoderFactory(encoderFactoryBuilder.build())
+            .setVideoMimeType(videoMimeType)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(finishedComposition: Composition, exportResult: ExportResult) {
                     activeTransformer = null
@@ -167,6 +176,7 @@ object Media3Exporter {
                         runExport(
                             context = context,
                             composition = composition,
+                            videoMimeType = videoMimeType,
                             outputFile = outputFile,
                             mainHandler = mainHandler,
                             useSoftwareEncoder = true,
