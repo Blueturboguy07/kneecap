@@ -67,7 +67,6 @@ import {
 import { getNativeBridge } from "@kneecap/native-bridge";
 import {
 	addLoadedMedia,
-	importMediaFromNative,
 	loadMediaFromNative,
 	type LoadedMedia,
 	mediaTimeFromSeconds,
@@ -1011,55 +1010,54 @@ export async function importAndPlaceOverlay({
 	/** Shows why something of the pick did not come in. */
 	onFault: (text: string) => void;
 }): Promise<number> {
-	const bridge = await getNativeBridge();
-	const projectId = editor.project.getActive().metadata.id;
-	const { imported } = await importMediaFromNative({
+	const media = await loadPickedMedia({ onProgress });
+	const startTime = editor.playback.getCurrentTime();
+	const taken = new Set<string>();
+	const { imported } = addLoadedMedia({
 		editor,
-		projectId,
-		source: bridge,
-		kinds: ["video", "image"],
-		allowMultiple: true,
-		onProgress,
+		projectId: editor.project.getActive().metadata.id,
+		media,
 		onFault,
-	});
-	for (const asset of imported) {
-		const startTime = editor.playback.getCurrentTime();
-		const duration = mediaTimeFromSeconds({
-			seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC,
-		});
-		const create = buildElementFromMedia({
-			mediaId: asset.id,
-			mediaType: asset.type,
-			name: asset.name,
-			duration,
-			startTime,
-		});
-		create.params = {
-			...create.params,
-			"transform.scaleX": 0.5,
-			"transform.scaleY": 0.5,
-		};
-		const overlayEnd = addMediaTime({ a: startTime, b: duration });
-		const freeOverlayTrack = editor.scenes
-			.getActiveScene()
-			.tracks.overlay.find(
-				(track) =>
-					track.type === "video" &&
-					!track.elements.some(
-						(el) =>
-							el.startTime < overlayEnd &&
-							addMediaTime({ a: el.startTime, b: el.duration }) > startTime,
-					),
-			);
-		editor.command.execute({
-			command: new InsertElementCommand({
-				element: create,
-				placement: freeOverlayTrack
-					? { mode: "explicit", trackId: freeOverlayTrack.id }
-					: { mode: "newTrack", trackType: "video" },
+		place: (assets) =>
+			assets.map((asset) => {
+				const duration = mediaTimeFromSeconds({
+					seconds: asset.duration || IMAGE_DEFAULT_DURATION_SEC,
+				});
+				const create = buildElementFromMedia({
+					mediaId: asset.id,
+					mediaType: asset.type,
+					name: asset.name,
+					duration,
+					startTime,
+				});
+				create.params = {
+					...create.params,
+					"transform.scaleX": 0.5,
+					"transform.scaleY": 0.5,
+				};
+				const overlayEnd = addMediaTime({ a: startTime, b: duration });
+				// All of the pick start at the playhead, so each one needs its own track.
+				const freeOverlayTrack = editor.scenes
+					.getActiveScene()
+					.tracks.overlay.find(
+						(track) =>
+							track.type === "video" &&
+							!taken.has(track.id) &&
+							!track.elements.some(
+								(el) =>
+									el.startTime < overlayEnd &&
+									addMediaTime({ a: el.startTime, b: el.duration }) > startTime,
+							),
+					);
+				if (freeOverlayTrack) taken.add(freeOverlayTrack.id);
+				return new InsertElementCommand({
+					element: create,
+					placement: freeOverlayTrack
+						? { mode: "explicit", trackId: freeOverlayTrack.id }
+						: { mode: "newTrack", trackType: "video" },
+				});
 			}),
-		});
-	}
+	});
 	return imported.length;
 }
 
@@ -1080,29 +1078,25 @@ export async function importAndPlaceAudio({
 	/** Shows why something of the pick did not come in. */
 	onFault: (text: string) => void;
 }): Promise<number> {
-	const bridge = await getNativeBridge();
-	const projectId = editor.project.getActive().metadata.id;
-	const { imported } = await importMediaFromNative({
+	const media = await loadMediaFromNative({ source: await getNativeBridge(), kinds: ["audio"], allowMultiple: true, onProgress });
+	const startTime = editor.playback.getCurrentTime();
+	const { imported } = addLoadedMedia({
 		editor,
-		projectId,
-		source: bridge,
-		kinds: ["audio"],
-		allowMultiple: true,
-		onProgress,
+		projectId: editor.project.getActive().metadata.id,
+		media,
 		onFault,
+		place: (assets) =>
+			assets.map((asset) => {
+				const create = buildElementFromMedia({
+					mediaId: asset.id,
+					mediaType: "audio",
+					name: asset.name,
+					duration: mediaTimeFromSeconds({ seconds: asset.duration || 1 }),
+					startTime,
+				});
+				return new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "audio" } });
+			}),
 	});
-	for (const asset of imported) {
-		const create = buildElementFromMedia({
-			mediaId: asset.id,
-			mediaType: "audio",
-			name: asset.name,
-			duration: mediaTimeFromSeconds({ seconds: asset.duration || 1 }),
-			startTime: editor.playback.getCurrentTime(),
-		});
-		editor.command.execute({
-			command: new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "audio" } }),
-		});
-	}
 	return imported.length;
 }
 
@@ -1138,26 +1132,27 @@ export async function insertLocalSound({
 		toPlaybackUri: (nativeUri) => bridge.toPlaybackUri(nativeUri),
 		getMediaRoot: () => bridge.getMediaRoot(),
 	};
-	const { imported } = await importMediaFromNative({
+	const media = await loadMediaFromNative({ source, kinds: ["audio"], allowMultiple: false });
+	const startTime = editor.playback.getCurrentTime();
+	let command: InsertElementCommand | undefined;
+	addLoadedMedia({
 		editor,
 		projectId: editor.project.getActive().metadata.id,
-		source,
-		kinds: ["audio"],
-		allowMultiple: false,
+		media,
+		place: ([asset]) => {
+			const create = buildElementFromMedia({
+				mediaId: asset.id,
+				mediaType: "audio",
+				name,
+				duration: mediaTimeFromSeconds({ seconds: asset.duration || durationSeconds }),
+				startTime,
+			});
+			command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "audio" } });
+			return [command];
+		},
 	});
-	const [asset] = imported;
-	if (!asset) return null;
-	const create = buildElementFromMedia({
-		mediaId: asset.id,
-		mediaType: "audio",
-		name,
-		duration: mediaTimeFromSeconds({ seconds: asset.duration || durationSeconds }),
-		startTime: editor.playback.getCurrentTime(),
-	});
-	const command = new InsertElementCommand({ element: create, placement: { mode: "auto", trackType: "audio" } });
-	editor.command.execute({ command });
-	const trackId = command.getTrackId();
-	return trackId ? { trackId, elementId: command.getElementId() } : null;
+	const trackId = command?.getTrackId();
+	return command && trackId ? { trackId, elementId: command.getElementId() } : null;
 }
 
 // -------------------------------- Stickers ----------------------------------

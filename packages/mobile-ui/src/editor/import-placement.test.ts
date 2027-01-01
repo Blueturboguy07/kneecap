@@ -10,7 +10,9 @@ import {
 	commitMainTrackReorder,
 	deleteSelected,
 	endSpeedChange,
+	importAndPlaceAudio,
 	importAndPlaceMedia,
+	importAndPlaceOverlay,
 	insertTextElement,
 	scrubElementTrim,
 	setMainTrackTransition,
@@ -117,6 +119,33 @@ test("films picked together go one after the other on the main track", async () 
 		[2, 3],
 		[5, 4],
 	]);
+});
+
+// Up to 1.0.25 each file of a pick for Overlay or Audio had its own Undo, and one more took them out of the project.
+test.each([
+	["overlays", importAndPlaceOverlay, ["video", "video", "video"], 0],
+	["sounds", importAndPlaceAudio, ["audio", "audio", "audio"], 1],
+] as const)("%s picked together are one Undo", async (_, importAndPlace, types, sounds) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [9] });
+	const before = editor.scenes.getActiveScene().tracks;
+	const { pickMedia } = bridge;
+	await pickFilms({ lengths: [2, 3, 4] });
+	editor.command.undo();
+	const films = await bridge.pickMedia({ kinds: ["video"], allowMultiple: true });
+	bridge.pickMedia = async () => films.map((film) => ({ ...film, kind: sounds ? ("audio" as const) : ("video" as const) }));
+	expect(await importAndPlace({ editor, onFault: () => {} })).toBe(3);
+	const { main, overlay, audio } = editor.scenes.getActiveScene().tracks;
+	expect(main).toEqual(before.main);
+	expect([...overlay, ...audio].map((track) => track.type)).toEqual([...types]);
+	expect([...overlay, ...audio].map((track) => track.elements.map((e) => e.duration / SECOND)).sort()).toEqual([[2], [3], [4]]);
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
+	expect(editor.media.getAssets()).toHaveLength(1);
+	editor.command.redo();
+	expect(editor.media.getAssets()).toHaveLength(4);
+	expect(editor.scenes.getActiveScene().tracks.audio).toHaveLength(audio.length);
+	bridge.pickMedia = pickMedia;
 });
 
 // The first clip of an empty main track goes to 0:00, also when the playhead is later.
