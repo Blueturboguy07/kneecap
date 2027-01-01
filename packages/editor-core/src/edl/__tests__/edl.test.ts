@@ -230,6 +230,25 @@ describe("buildEdl", () => {
 		expect(buildFixtureEdl().transitions).toEqual([]);
 	});
 
+	test("the music up to the end of the last clip has the length that it has in the film", () => {
+		const scene = {
+			...buildFixtureScene(),
+			transitions: [{ id: "tr-1", afterElementId: "clip-a", kind: "fade", duration: 24_000 as never }],
+		};
+		const music = scene.tracks.audio[0].elements[0];
+		music.duration = (480_000 - music.startTime) as never;
+		const edl = buildEdl({
+			project: buildFixtureProject(),
+			scene,
+			mediaAssets: buildFixtureMediaAssets(),
+			output: FIXTURE_OUTPUT,
+			resolveAsset: fixtureAssetResolver,
+		});
+		const clip = edl.tracks.flatMap((track) => track.clips).find(({ clipId }) => clipId === music.id);
+		expect(clip && clip.startTicks + clip.durationTicks).toBe(480_000 - 24_000);
+		expect(clip && clip.sourceEndTicks - clip.sourceStartTicks).toBe(Math.round((clip?.durationTicks ?? 0) * (music.retime?.rate ?? 1)));
+	});
+
 	test("a title up to the end of the last clip has the length that it has in the film", () => {
 		const scene = {
 			...buildFixtureScene(),

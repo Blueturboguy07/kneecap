@@ -772,6 +772,180 @@ for place in ["main", "layer", "sound"] {
 	check(abs(on - 440) < 30, "\(place), switch on: 440 Hz at 2x stays 440 Hz (got \(Int(on)) Hz)")
 }
 
+// --- 17. A faster clip of a film had a short silence after its start (up to 1.0.23: 0.07 to 0.2 s). ---
+print("== 17. The sound of a faster clip has no hole ==")
+func soundFiles() throws -> [String] {
+	try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).filter { $0.hasPrefix("kneecap-sound-") }.sorted()
+}
+let soundFilesBefore = try soundFiles()
+for speed in [2, 4, 5] {
+	var fastJson = edlJson
+	var main = (edlJson["tracks"] as! [[String: Any]])[0]
+	let assetId = (edlJson["assets"] as! [[String: Any]])[0]["assetId"] as! String
+	main["clips"] = [clipDict(
+		id: "fast", assetId: assetId, start: t(0), duration: t(4.0 / Double(speed)), sourceStart: t(0), sourceEnd: t(4.0),
+		speedNum: speed, speedDen: 1, volumeDb: 0, effects: []
+	)]
+	fastJson["tracks"] = [main]
+	fastJson["transitions"] = [] as [[String: Any]]
+	fastJson["overlays"] = [] as [[String: Any]]
+	let fastURL = workDir.appendingPathComponent("fast-\(speed).mp4")
+	_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: fastJson), resolveAssetURL: { _ in fixtureURL }, outputURL: fastURL)
+	let silence = try longestSilence(in: fastURL, from: 0.02, to: 4.0 / Double(speed) - 0.005)
+	check(silence < 0.01, "\(speed)x: the longest silence is \(String(format: "%.3f", silence)) s")
+}
+do {
+	// A sound with few samples for each second (a headset, an old film) had up to 1 s of silence at 4x.
+	let toneURL = workDir.appendingPathComponent("tone-16k.wav")
+	do {
+		let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+		let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000 * 12)!
+		buffer.frameLength = buffer.frameCapacity
+		for index in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][index] = 0.3 * sin(2 * .pi * 440 * Float(index % 16_000) / 16_000) }
+		try AVAudioFile(forWriting: toneURL, settings: format.settings).write(from: buffer)
+	}
+	var toneJson = edlJson
+	let tracks = edlJson["tracks"] as! [[String: Any]], assets = edlJson["assets"] as! [[String: Any]]
+	var main = tracks[0], sound = tracks[0], tone = assets[0]
+	tone["assetId"] = "tone"
+	var film = clipDict(id: "film", assetId: assets[0]["assetId"] as! String, start: t(0), duration: t(3.0), sourceStart: t(0), sourceEnd: t(3.0), speedNum: 1, speedDen: 1, volumeDb: 0, effects: [])
+	film["muted"] = true
+	main["clips"] = [film]
+	var clip = clipDict(id: "tone", assetId: "tone", start: t(0), duration: t(3.0), sourceStart: t(0), sourceEnd: t(12.0), speedNum: 4, speedDen: 1, volumeDb: 0, effects: [])
+	clip["kind"] = "audio"
+	sound.merge(["trackId": "sound", "kind": "audio", "trackType": "audio", "clips": [clip]]) { $1 }
+	toneJson.merge(["tracks": [main, sound], "assets": assets + [tone], "transitions": [] as [[String: Any]], "overlays": [] as [[String: Any]]]) { $1 }
+	let fixture = fixtureURL, url = workDir.appendingPathComponent("tone.mp4")
+	_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: toneJson), resolveAssetURL: { $0.assetId == "tone" ? toneURL : fixture }, outputURL: url)
+	let silence = try longestSilence(in: url, from: 0.02, to: 2.98)
+	check(silence < 0.01, "a sound of 16 kHz at 4x: the longest silence is \(String(format: "%.3f", silence)) s")
+}
+check(try soundFiles() == soundFilesBefore, "the sound files of the faster clips are gone after the export")
+
+// --- 18. The reader of AVFoundation can wait for a picture for ever. Here it waits on purpose. ---
+print("== 18. An export that stops starts again one time; a slow export is not an error; Cancel ends it at once ==")
+do {
+	let edl = try EdlDecoder.decode(jsObject: edlJson)
+	let fixture = fixtureURL
+	let stalledURL = workDir.appendingPathComponent("stalled.mp4")
+	let patience = EdlExporter.patience
+	let hold = DispatchSemaphore(value: 0)
+	func export(stopIn tries: [Int], slow: Double = 0, handle: EdlExportHandle = EdlExportHandle(), seen: Progress = Progress()) async -> Result<EdlExportResult, Error> {
+		EdlExporter.beforePicture = { attempt, picture in
+			guard picture == 20 else { return }
+			if tries.contains(attempt) { hold.wait() } else { Thread.sleep(forTimeInterval: slow) }
+		}
+		do {
+			return .success(try await EdlExporter.export(
+				edl: edl, resolveAssetURL: { _ in fixture }, outputURL: stalledURL, handle: handle, onProgress: { seen.add($0) }
+			))
+		} catch { return .failure(error) }
+	}
+
+	// The cause: AVFoundation uses a composed picture again when a slow clip gives the same picture twice.
+	for (clipSpeed, isSlow) in [(1, false), (2, true)] {
+		var json = edlJson
+		var main = (edlJson["tracks"] as! [[String: Any]])[0]
+		let assetId = (edlJson["assets"] as! [[String: Any]])[0]["assetId"] as! String
+		main["clips"] = [clipDict(
+			id: "one", assetId: assetId, start: t(0), duration: t(Double(clipSpeed)), sourceStart: t(0), sourceEnd: t(1.0),
+			speedNum: 1, speedDen: clipSpeed, volumeDb: 0, effects: []
+		)]
+		json["tracks"] = [main]
+		json["transitions"] = [] as [[String: Any]]
+		json["overlays"] = [] as [[String: Any]]
+		let one = try EdlDecoder.decode(jsObject: json)
+		let pictures = try VideoCompositionBuilder.build(edl: one, built: try await CompositionBuilder.build(edl: one, resolveAssetURL: { _ in fixture }), resolveAssetURL: { _ in fixture })
+		let eachPicture = pictures.instructions.allSatisfy { ($0 as! EdlVideoCompositionInstruction).containsTweening }
+		check(eachPicture == isSlow, isSlow ? "a slow clip: each picture is composed" : "a clip at 1x: AVFoundation may use a picture again")
+	}
+
+	// A slow phone: in each try one picture needs longer than the patience (a twentieth of the real one).
+	EdlExporter.patience = patience.map { $0 / 20 }
+	let slow = await export(stopIn: [], slow: 2.5)
+	check((try? slow.get()) != nil, "a picture that needs longer than the patience in each try is not an error")
+
+	EdlExporter.patience = [1, 1]
+	let progress = Progress()
+	let again = try await export(stopIn: [0], seen: progress).get()
+	check(again.durationMicros > 3_000_000, "the second try writes the whole film (\(again.durationMicros) µs)")
+	check(progress.all == progress.all.sorted() && progress.all.last == 1, "the progress never goes back")
+	hold.signal()
+
+	let failed = await export(stopIn: [0, 1])
+	if case .failure(EdlExportError.stalled) = failed {} else { fail("two stopped tries must end with .stalled, got \(failed)") }
+	check(!FileManager.default.fileExists(atPath: stalledURL.path), "two stopped tries end with an error and leave no file")
+	hold.signal()
+	hold.signal()
+
+	// The sound thread of the first try comes back while the second try writes its sound: it must not touch that sound.
+	let soundRead = Progress()
+	EdlExporter.beforeSound = { attempt, sample in
+		if attempt == 1 { soundRead.add(Double(sample)) } else if sample == 8 { while soundRead.all.count < 12 { usleep(200) } }
+	}
+	let afterSound = await export(stopIn: [0])
+	check((try? afterSound.get()) != nil, "the sound of the first try comes back late: the second try goes on")
+	EdlExporter.beforeSound = nil
+	hold.signal()
+
+	// When the video encoder hangs, `cancelWriting` waits for ever too. The second try and Cancel must not wait for it.
+	EdlExporter.beforeCancelWriting = { hold.wait() }
+	let afterEncoder = try await export(stopIn: [0]).get()
+	check(afterEncoder.durationMicros > 3_000_000 && FileManager.default.fileExists(atPath: stalledURL.path), "the second try also works when the first one cannot be cleaned up")
+	hold.signal()
+	hold.signal()
+	try await Task.sleep(nanoseconds: 500_000_000)
+	check(FileManager.default.fileExists(atPath: stalledURL.path), "the first try, when it ends late, does not delete the film of the second")
+	try FileManager.default.removeItem(at: stalledURL)
+
+	EdlExporter.patience = [60, 60]
+	let stuck = EdlExportHandle()
+	let stuckRun = Task { await export(stopIn: [0], handle: stuck) }
+	try await Task.sleep(nanoseconds: 2_000_000_000)
+	let pressedStuck = Date()
+	stuck.cancel()
+	if case .failure(EdlExportError.cancelled) = await stuckRun.value {} else { fail("Cancel must end an export that cannot be cleaned up") }
+	check(Date().timeIntervalSince(pressedStuck) < 2, "Cancel ends it in \(String(format: "%.2f", Date().timeIntervalSince(pressedStuck))) s when it cannot be cleaned up")
+	hold.signal()
+	hold.signal()
+
+	// More exports than processors that cannot be cleaned up: Swift has one thread for each processor, and Cancel needs one.
+	let many = ProcessInfo.processInfo.activeProcessorCount + 1
+	let all = EdlExportHandle()
+	let manyDone = Progress(), gate = DispatchSemaphore(value: 0)
+	EdlExporter.beforePicture = { _, picture in if picture == 20 { gate.wait() } }
+	EdlExporter.beforeCancelWriting = { gate.wait() }
+	for number in 0..<many {
+		Task.detached {
+			_ = try? await EdlExporter.export(edl: edl, resolveAssetURL: { _ in fixture }, outputURL: workDir.appendingPathComponent("many-\(number).mp4"), handle: all)
+			manyDone.add(1)
+		}
+	}
+	try await Task.sleep(nanoseconds: 4_000_000_000)
+	DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if manyDone.all.count < many { fail("Cancel ended only \(manyDone.all.count) of \(many) exports that cannot be cleaned up") } }
+	all.cancel()
+	while manyDone.all.count < many { try await Task.sleep(nanoseconds: 50_000_000) }
+	check(true, "Cancel ends \(many) exports at the same time when none can be cleaned up")
+	for _ in 0..<(2 * many) { gate.signal() }
+	try await Task.sleep(nanoseconds: 500_000_000)
+	EdlExporter.beforeCancelWriting = nil
+
+	let handle = EdlExportHandle()
+	let running = Task { await export(stopIn: [0], handle: handle) }
+	try await Task.sleep(nanoseconds: 2_000_000_000)
+	let pressed = Date()
+	handle.cancel()
+	let cancelled = await running.value
+	let took = Date().timeIntervalSince(pressed)
+	if case .failure(EdlExportError.cancelled) = cancelled {} else { fail("Cancel must end a stopped export, got \(cancelled)") }
+	check(took < 1 && !FileManager.default.fileExists(atPath: stalledURL.path), "Cancel ends a stopped export in \(String(format: "%.2f", took)) s and leaves no file")
+	hold.signal()
+	// The threads that waited come back now. They must not touch the writer that is gone.
+	try await Task.sleep(nanoseconds: 500_000_000)
+	EdlExporter.beforePicture = nil
+	EdlExporter.patience = patience
+}
+
 // --- Non-square pixels (1.0.14): a file that stores 1080x1080 pixels and is
 // shown as 9:16 decodes to a SQUARE buffer. The export must fill the vertical
 // frame; before 1.0.14 it drew the picture squeezed into a square between two
@@ -992,6 +1166,39 @@ func meanChromaSpread(_ frame: RGBAFrame, xFraction: Range<Double>, yFraction: R
 		}
 	}
 	return count > 0 ? total / count : 0
+}
+
+/// Collects the progress of an export.
+final class Progress: @unchecked Sendable {
+	private let lock = NSLock()
+	private var values: [Double] = []
+	func add(_ value: Double) { lock.withLock { values.append(value) } }
+	var all: [Double] { lock.withLock { values } }
+}
+
+/// The longest time without a sound between two times of a film, in seconds.
+func longestSilence(in url: URL, from: Double, to: Double) throws -> Double {
+	let file = AVURLAsset(url: url)
+	let reader = try AVAssetReader(asset: file)
+	let output = AVAssetReaderTrackOutput(track: file.tracks(withMediaType: .audio)[0], outputSettings: [
+		AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
+		AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
+	])
+	reader.add(output)
+	reader.startReading()
+	var index = 0, last = Int(from * 44100), longest = 0
+	while let sample = output.copyNextSampleBuffer(), let block = sample.dataBuffer {
+		var values = [Float](repeating: 0, count: block.dataLength / 4)
+		CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: block.dataLength, destination: &values)
+		for value in values {
+			if index >= Int(from * 44100), index < Int(to * 44100), abs(value) > 0.01 {
+				longest = max(longest, index - last)
+				last = index
+			}
+			index += 1
+		}
+	}
+	return Double(max(longest, Int(to * 44100) - last)) / 44100
 }
 
 func fractionOfPixelsNearColor(

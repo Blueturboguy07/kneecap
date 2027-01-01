@@ -8,7 +8,7 @@
  * (see `@kneecap/editor-core/react`'s own header comment).
  */
 import type { EditorCore, MediaAsset, MediaType, TCanvasSize } from "@kneecap/editor-core";
-import type { CaptionWord, ElementRef, RetimeConfig, TimelineElement } from "@kneecap/editor-core/timeline";
+import type { CaptionWord, ElementRef, RetimeConfig, SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline";
 import type { ParamValues } from "@kneecap/editor-core/params";
 import {
 	DuplicateElementsCommand,
@@ -160,12 +160,26 @@ export function splitAtPlayhead({ editor, ref }: { editor: EditorCore; ref: Elem
 	});
 }
 
+/** The clips of the main track one after the other from 0:00, in order of time. */
+function rebutted<T extends { elements: TimelineElement[] }>(main: T): T {
+	let cursor = ZERO_MEDIA_TIME;
+	const elements = [...main.elements]
+		.sort((a, b) => a.startTime - b.startTime)
+		.map((el) => {
+			const next = el.startTime === cursor ? el : { ...el, startTime: cursor };
+			cursor = addMediaTime({ a: cursor, b: el.duration });
+			return next;
+		});
+	return { ...main, elements };
+}
+
 /**
  * MAGNETIC delete (founder, 2026-08-22: "split a clip twice and cut the
  * middle clip — the 2 clips don't snap together"): the main track never
  * keeps a hole. One TracksSnapshotCommand does the removal AND re-butts
- * the main track, so undo restores both in a single step. Overlay/audio
- * tracks are free-position — plain removal, no ripple. The generic
+ * the main track, so undo restores both in a single step. The texts,
+ * captions, sounds and layers go with the clips of the main track
+ * (`moveWithMainTrack`); a deleted one of these leaves its place empty. The generic
  * DeleteElementsCommand stays gap-preserving for the desktop timeline.
  */
 export function deleteSelected({ editor, refs }: { editor: EditorCore; refs: ElementRef[] }): void {
@@ -176,20 +190,12 @@ export function deleteSelected({ editor, refs }: { editor: EditorCore; refs: Ele
 			(el) => !refs.some((r) => r.trackId === track.id && r.elementId === el.id),
 		),
 	});
-	const strippedMain = strip(before.main);
-	let cursor = ZERO_MEDIA_TIME;
-	const rebuttedElements = [...strippedMain.elements]
-		.sort((a, b) => a.startTime - b.startTime)
-		.map((el) => {
-			const next = el.startTime === cursor ? el : { ...el, startTime: cursor };
-			cursor = addMediaTime({ a: cursor, b: el.duration });
-			return next;
-		});
-	const after = {
-		main: { ...strippedMain, elements: rebuttedElements },
-		overlay: before.overlay.map(strip),
-		audio: before.audio.map(strip),
-	};
+	const { fps } = editor.project.getActive().settings;
+	const after = moveWithMainTrack({
+		tracks: { main: before.main, overlay: before.overlay.map(strip), audio: before.audio.map(strip) },
+		main: rebutted(strip(before.main)),
+		fps,
+	});
 	editor.command.execute({ command: new TracksSnapshotCommand({ before, after }) });
 	editor.selection.setSelectedElements({ elements: [] });
 }
@@ -208,11 +214,12 @@ export function duplicateSelected({ editor, refs }: { editor: EditorCore; refs: 
  *
  * The MAIN track is magnetic: the trimmed clip's neighbors
  * never bound the drag — instead every element at-or-after the clip's end
- * RIPPLES by the applied delta so the track stays butted. A left-edge trim
- * additionally pins the clip's startTime (the in-point changes, the clip
- * stays glued to its previous neighbor — magnetic-timeline semantics, not
- * the desktop's slide-the-start behavior). Free-position tracks keep their
- * neighbor bounds and don't ripple.
+ * RIPPLES by the applied delta so the track stays butted, and the texts,
+ * captions, sounds and layers go with their clips (`moveWithMainTrack`). A
+ * left-edge trim additionally pins the clip's startTime (the in-point
+ * changes, the clip stays glued to its previous neighbor — magnetic-timeline
+ * semantics, not the desktop's slide-the-start behavior). Free-position
+ * tracks keep their neighbor bounds and don't ripple.
  */
 export function commitElementTrim({
 	editor,
@@ -231,9 +238,14 @@ export function commitElementTrim({
 	// (scrubElementTrim) — the commit replaces it with the real command.
 	editor.timeline.discardPreview();
 	const result = computeTrimPatches({ editor, trackId, elementId, edge, boundarySec });
-	if (!result || result.patches.length === 0) return;
+	if (!result?.patch) return;
+	if (result.after) {
+		const before = editor.scenes.getActiveScene().tracks;
+		editor.command.execute({ command: new TracksSnapshotCommand({ before, after: result.after }) });
+		return;
+	}
 	editor.command.execute({
-		command: new UpdateElementsCommand({ updates: result.patches }),
+		command: new UpdateElementsCommand({ updates: [{ trackId, elementId, patch: result.patch }] }),
 	});
 }
 
@@ -261,16 +273,28 @@ export function scrubElementTrim({
 }): void {
 	const result = computeTrimPatches({ editor, trackId, elementId, edge, boundarySec });
 	if (!result) return;
-	if (result.patches.length > 0) {
-		editor.timeline.previewElements({
-			updates: result.patches.map((p) => ({
-				trackId: p.trackId,
-				elementId: p.elementId,
-				updates: p.patch,
-			})),
-		});
+	if (result.after) {
+		editor.timeline.previewElements({ updates: previewUpdates({ before: editor.scenes.getActiveScene().tracks, after: result.after }) });
+	} else if (result.patch) {
+		editor.timeline.previewElements({ updates: [{ trackId, elementId, updates: result.patch }] });
+	} else {
+		editor.timeline.discardPreview();
 	}
 	seekToSeconds({ editor, seconds: result.seekSec });
+}
+
+/** The preview of `after`: the new times of each element. What is gone does not show. */
+function previewUpdates({ before, after }: { before: SceneTracks; after: SceneTracks }) {
+	const all = ({ main, overlay, audio }: SceneTracks): { id: string; elements: TimelineElement[] }[] => [main, ...overlay, ...audio];
+	const next = new Map(all(after).flatMap(({ elements }) => elements.map((element) => [element.id, element] as const)));
+	return all(before).flatMap(({ id: trackId, elements }) =>
+		elements.map((element) => {
+			const shown = next.get(element.id);
+			const { startTime, duration, trimStart, trimEnd } = shown ?? element;
+			const hidden = !shown || ("hidden" in element && element.hidden);
+			return { trackId, elementId: element.id, updates: { startTime, duration, trimStart, trimEnd, ...(element.type === "audio" ? {} : { hidden }) } };
+		}),
+	);
 }
 
 function computeTrimPatches({
@@ -286,7 +310,10 @@ function computeTrimPatches({
 	edge: "start" | "end";
 	boundarySec: number;
 }): {
-	patches: Array<{ trackId: string; elementId: string; patch: Partial<TimelineElement> }>;
+	/** The new times of the clip; null when nothing changes. */
+	patch: Partial<TimelineElement> | null;
+	/** A clip of the main track: the whole scene after the trim. */
+	after?: SceneTracks;
 	/** Where the preview should sit to show the frame under the dragged
 	 *  edge: one frame inside the (post-trim) clip. */
 	seekSec: number;
@@ -366,54 +393,25 @@ function computeTrimPatches({
 		const startSec = mediaTimeToSeconds({ time: element.startTime });
 		const endSec = mediaTimeToSeconds({ time: originalEnd });
 		return {
-			patches: [],
+			patch: null,
 			seekSec:
 				side === "right" ? Math.max(startSec, endSec - frameSec) : startSec,
 		};
 	}
 
-	const patches: Array<{
-		trackId: string;
-		elementId: string;
-		patch: Partial<TimelineElement>;
-	}> = [
-		{
-			trackId,
-			elementId,
-			patch:
-				isMainTrack && side === "left"
-					? { ...updates[0].patch, startTime: element.startTime }
-					: updates[0].patch,
-		},
-	];
+	const patched = isMainTrack ? { ...updates[0].patch, startTime: element.startTime } : updates[0].patch;
+	const after = isMainTrack
+		? moveWithMainTrack({
+				tracks,
+				main: rebutted({
+					...tracks.main,
+					elements: tracks.main.elements.map((clip) => (clip.id === elementId ? applyElementUpdate({ element: clip, patch: patched, context: { tracks, trackId } }) : clip)),
+				} as typeof tracks.main),
+				fps,
+			})
+		: undefined;
 
-	if (isMainTrack) {
-		// Ripple: the clip's end edge moved by `applied` (right side) or by
-		// `-applied` (left side, start pinned) — shift everything after it
-		// by the same amount so the main track stays butted.
-		const shift =
-			side === "right" ? applied : subMediaTime({ a: ZERO_MEDIA_TIME, b: applied });
-		if (shift !== 0) {
-			for (const other of track.elements) {
-				if (other.id === elementId || other.startTime < originalEnd) continue;
-				patches.push({
-					trackId,
-					elementId: other.id,
-					patch: {
-						startTime: maxMediaTime({
-							a: ZERO_MEDIA_TIME,
-							b: addMediaTime({ a: other.startTime, b: shift }),
-						}),
-					},
-				});
-			}
-		}
-	}
-
-	// Scrub target: one frame inside the post-trim clip at the dragged
-	// edge. patches[0] always carries all four resize fields (main-left
-	// pins startTime back to the original).
-	const patched = patches[0].patch;
+	// Scrub target: one frame inside the post-trim clip at the dragged edge.
 	const newStartSec = mediaTimeToSeconds({
 		time: patched.startTime ?? element.startTime,
 	});
@@ -424,7 +422,7 @@ function computeTrimPatches({
 			? Math.max(newStartSec, newEndSec - frameSec)
 			: newStartSec;
 
-	return { patches, seekSec };
+	return { patch: patched, after, seekSec };
 }
 
 /**
@@ -517,19 +515,17 @@ export function commitElementMove({
  * the transition square vanished after a reorder (founder, 2026-08-22:
  * it rendered at the OLD array-neighbor boundary, off the end of the
  * timeline). Bails on a stale order (id missing/extra — e.g. an edit
- * landed mid-drag) rather than guessing. `moveBeside`: the texts, sounds and
- * layers move together with their clips; without it they keep their time.
+ * landed mid-drag) rather than guessing. The texts, captions, sounds and
+ * layers move together with their clips.
  * `changedClip`: a clip of the row in its new form (Speed gives it a new length).
  */
 function commitRebuttedMain({
 	editor,
 	orderedIds,
-	moveBeside = false,
 	changedClip,
 }: {
 	editor: EditorCore;
 	orderedIds: readonly string[];
-	moveBeside?: boolean;
 	changedClip?: TimelineElement;
 }): void {
 	const before = editor.scenes.getActiveScene().tracks;
@@ -554,7 +550,7 @@ function commitRebuttedMain({
 	editor.command.execute({
 		command: new TracksSnapshotCommand({
 			before,
-			after: moveBeside ? moveWithMainTrack({ tracks: before, main, fps }) : { ...before, main },
+			after: moveWithMainTrack({ tracks: before, main, fps }),
 		}),
 	});
 }
@@ -726,7 +722,6 @@ export function setRetime({
 		commitRebuttedMain({
 			editor,
 			orderedIds: row.map((element) => element.id),
-			moveBeside: true,
 			changedClip: applyElementUpdate({ element: clip, patch, context: { tracks, trackId } }),
 		});
 	} else {
@@ -752,7 +747,7 @@ export function closeMainRow({ editor }: { editor: EditorCore }): void {
 		end += clip.duration;
 		return onTime;
 	});
-	if (!closed) commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id), moveBeside: true });
+	if (!closed) commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id) });
 }
 
 export function toggleReversed({ editor, ref }: { editor: EditorCore; ref: ElementRef }): void {
@@ -956,7 +951,7 @@ export function placeLoadedMedia({
 		onFault: (text) => {
 			// A clip that the phone could not store went away again: its place in the row closes.
 			const row = editor.scenes.getActiveSceneOrNull()?.tracks.main.elements ?? [];
-			commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id), moveBeside: true });
+			commitRebuttedMain({ editor, orderedIds: row.map((clip) => clip.id) });
 			onFault(text);
 		},
 		place: (assets) =>

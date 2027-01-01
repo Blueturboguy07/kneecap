@@ -164,6 +164,21 @@ describe("applyTransitionsToSceneTracks", () => {
 		expect(derived.overlay[0].elements[0].startTime).toBe(t(2.3));
 	});
 
+	it("the music to the end of the row ends with the last clip, and music that is longer on purpose stays", () => {
+		const tracks = makeTracks();
+		const rowEnd = t(2.0 + 2.0 / 1.5);
+		const put = (id: string, startTime: number, duration: number) => ({ id, type: "audio", elements: [{ id, startTime, duration, type: "audio", params: {} }] });
+		const audio = [put("song", t(0), rowEnd), put("from the second clip", t(2), t(2.0 / 1.5)), put("short", t(0), t(3)), put("longer", t(0), rowEnd + t(1))] as unknown as SceneTracks["audio"];
+		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, audio }, transitions: [fade(0.2)] });
+		const filmEnd = rowEnd - t(0.2);
+		expect(derived.audio.map(({ elements: [e] }) => [e.id, Number(e.startTime) + Number(e.duration)])).toEqual([
+			["song", filmEnd],
+			["from the second clip", filmEnd],
+			["short", t(3)],
+			["longer", rowEnd + t(1)],
+		]);
+	});
+
 	it("a title over the whole video ends with the last clip, and what stands behind it on purpose stays", () => {
 		const tracks = makeTracks();
 		const rowEnd = t(2.0 + 2.0 / 1.5);

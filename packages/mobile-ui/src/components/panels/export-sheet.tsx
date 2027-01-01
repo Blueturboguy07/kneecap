@@ -111,9 +111,8 @@ type PhotosSaveState = "saving" | "saved" | "denied" | "failed";
  * merge note) already keys every export by a fresh `exportId` and streams
  * `exportProgress` events back as an `AsyncGenerator<ExportProgress>` —
  * this component just consumes that generator: each yielded stage/fraction
- * drives `ProgressOverlay`, and stopping iteration (the Cancel button
- * calling `.return()`) is the documented cancel contract, not a second
- * bridge method.
+ * drives `ProgressOverlay`, and the Cancel button aborts the `signal` of
+ * the export, not a second bridge method.
  *
  * On the web-fallback bridge (`bunx cap sync` not run / plain browser dev),
  * `exportProject` throws a typed `NativeBridgeError` with code
@@ -167,10 +166,9 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 		shownError(detail);
 		setRunState("error");
 	};
-	// Holds the in-flight generator ONLY so Cancel can `.return()` it — never
-	// read for anything else. A ref, not state: swapping it must not trigger
-	// a re-render.
-	const activeExportRef = useRef<AsyncGenerator<ExportProgress> | null>(null);
+	// Cancel for the export that runs. A ref, not state: swapping it must not
+	// trigger a re-render.
+	const activeExportRef = useRef<AbortController | null>(null);
 
 	// Round 17's video/image-overlay export warning is GONE on purpose:
 	// round 19 made the native exporter composite PiP overlay clips for real
@@ -286,6 +284,8 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 	const startExport = async () => {
 		const run = exportRunRef.current + 1;
 		exportRunRef.current = run;
+		const cancel = new AbortController();
+		activeExportRef.current = cancel;
 		exportedUriRef.current = null;
 		setCanShare(false);
 		setActionNote(null);
@@ -349,9 +349,9 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 				failExport("the stickers could not be drawn for the export");
 				return;
 			}
-			const generator = bridge.exportProject({ edl, overlayFrames });
-			activeExportRef.current = generator;
-			for await (const event of generator) {
+			if (cancel.signal.aborted) return;
+			for await (const event of bridge.exportProject({ edl, overlayFrames, signal: cancel.signal })) {
+				if (cancel.signal.aborted) break;
 				setProgress({ stage: event.stage, fraction: event.fraction });
 				if (event.stage === "error") {
 					failExport(event.error ?? "the exporter sent no error text");
@@ -370,20 +370,16 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 			// every other `getNativeBridge()` caller in this package relies on
 			// (see captions-actions.ts), surfaced here as the plain sheet
 			// message rather than an uncaught rejection.
-			failExport(error);
+			if (!cancel.signal.aborted) failExport(error);
 		} finally {
-			activeExportRef.current = null;
+			if (activeExportRef.current === cancel) activeExportRef.current = null;
 		}
 	};
 
 	const cancelExport = () => {
-		// Stopping iteration is the documented cancel contract
-		// (capacitor-bridge.ts's `exportProject()` doc comment: the caller
-		// "simply stopping iteration of the AsyncGenerator" is what its
-		// `finally` block treats as a cancel request) — `.return()` here makes
-		// the `for await` above exit exactly like a `break` would, which is
-		// what runs that `finally` and tells native to actually stop encoding.
-		void activeExportRef.current?.return(undefined);
+		// Not `.return()` on the generator: it waits for the next event, and
+		// an export that stopped sends none, so native went on for ever.
+		activeExportRef.current?.abort();
 		activeExportRef.current = null;
 		setRunState("idle");
 		setProgress(null);

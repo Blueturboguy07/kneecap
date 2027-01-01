@@ -648,6 +648,22 @@ describe("createCapacitorBridge (injected fake plugin — DI seam for full orche
 		});
 	});
 
+	test("Cancel reaches native also when no progress event comes (an export that stopped)", async () => {
+		const { exportProject, recorded } = recordingExportProject();
+		const plugin = fakePlugin({ exportProject });
+		const bridge = createCapacitorBridge({ plugin: plugin as never });
+		const cancel = new AbortController();
+		const it = bridge.exportProject({ edl: FIXTURE_EDL, signal: cancel.signal });
+
+		void it.next();
+		await flush();
+		cancel.abort();
+		await flush();
+
+		expect(plugin.exportCancel).toHaveBeenCalledTimes(1);
+		expect(plugin.exportCancel).toHaveBeenCalledWith({ exportId: recorded.id as string });
+	});
+
 	test("exportProject propagates a kickoff-call failure before any progress event, and does not call exportCancel for a run that never started", async () => {
 		const plugin = fakePlugin({
 			exportProject: mock(async () => {

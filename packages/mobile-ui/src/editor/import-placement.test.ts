@@ -4,7 +4,18 @@ import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
 import { getNativeBridge, type NativeBridge } from "@kneecap/native-bridge";
 import { storageService } from "../../../editor-core/src/services/storage/service";
-import { closeMainRow, endSpeedChange, importAndPlaceMedia, insertTextElement, setMainTrackTransition, setRetime } from "./actions";
+import {
+	closeMainRow,
+	commitElementTrim,
+	commitMainTrackReorder,
+	deleteSelected,
+	endSpeedChange,
+	importAndPlaceMedia,
+	insertTextElement,
+	scrubElementTrim,
+	setMainTrackTransition,
+	setRetime,
+} from "./actions";
 
 const SECOND = 120_000;
 let bridge: NativeBridge;
@@ -395,4 +406,228 @@ test.each<[string, number, number[][], Record<string, number>]>([
 	editor.command.redo();
 	closeMainRow({ editor });
 	expect(editor.scenes.getActiveScene().tracks).toEqual(closed);
+});
+
+/** What is beside the main row as [start, length] in seconds. */
+function places(tracks: SceneTracks | null = EditorCore.getInstance().scenes.getActiveScene().tracks) {
+	const elements = [...(tracks?.overlay ?? []), ...(tracks?.audio ?? [])].flatMap((track): TimelineElement[] => track.elements);
+	const seconds = (ticks: number) => Math.round((ticks / SECOND) * 1000) / 1000;
+	return Object.fromEntries(elements.map((e) => [e.name, [seconds(e.startTime), seconds(e.duration)]]));
+}
+
+/** Does the edit, looks at the result, and proves that one Undo gives the old project back and Redo the new one. */
+function expectEdit({ edit, row, after }: { edit: () => void; row: number[][]; after: Record<string, number[]> }) {
+	const editor = EditorCore.getInstance();
+	const before = editor.scenes.getActiveScene().tracks;
+	edit();
+	expect(mainRow()).toEqual(row);
+	expect(places()).toEqual(after);
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
+	editor.command.redo();
+	expect(places()).toEqual(after);
+}
+
+const clipRef = (clip: number) => {
+	const { id, elements } = EditorCore.getInstance().scenes.getActiveScene().tracks.main;
+	return { trackId: id, elementId: elements[clip].id };
+};
+const deleteClip = (clip: number) => deleteSelected({ editor: EditorCore.getInstance(), refs: [clipRef(clip)] });
+const trim = (clip: number, edge: "start" | "end", boundarySec: number) =>
+	commitElementTrim({ editor: EditorCore.getInstance(), ...clipRef(clip), edge, boundarySec });
+const order = (clips: number[]) =>
+	commitMainTrackReorder({ editor: EditorCore.getInstance(), trackId: clipRef(0).trackId, orderedElementIds: clips.map((clip) => clipRef(clip).elementId) });
+
+// Up to 1.0.23 Delete, trim and drag moved only the clips. The texts, captions, sounds and layers of the later clips kept
+// their time, so they lay on other pictures, and the film went on in black below the title and the song.
+test("Delete: the later texts, captions, sounds and layers go with their clips; what lies on the clip goes with it", async () => {
+	await pickFilms({ lengths: [2, 4, 5] });
+	putBeside({
+		tracks: {
+			text: [["first", 1, 0.5], ["over the cut", 1.5, 1], ["on it", 3, 1], ["over its end", 5, 2], ["next", 7, 1], ["end card", 11, 2]],
+			caption: [["a", 0, 2], ["b", 2, 2], ["c", 4, 2], ["d", 6, 2]],
+			video: [["layer on it", 2.5, 1], ["layer", 8, 1]],
+			audio: [["sound on it", 2, 3], ["sound over its end", 5, 2], ["late sound", 9, 2]],
+		},
+	});
+	expectEdit({
+		edit: () => deleteClip(1),
+		row: [[0, 2], [2, 5]],
+		after: {
+			first: [1, 0.5],
+			"over the cut": [1.5, 0.5],
+			"over its end": [2, 1],
+			next: [3, 1],
+			"end card": [7, 2],
+			a: [0, 2],
+			d: [2, 2],
+			layer: [4, 1],
+			"sound over its end": [2, 2],
+			"late sound": [5, 2],
+		},
+	});
+});
+
+const wholeVideo = { text: [["title", 0, 11]], audio: [["song", 0, 11]] } satisfies Parameters<typeof putBeside>[0]["tracks"];
+test.each<[string, () => void, number]>([
+	["the first clip is deleted", () => deleteClip(0), 9],
+	["the last clip is deleted", () => deleteClip(2), 6],
+	["a clip gets shorter at its end", () => trim(1, "end", 3), 8],
+	["a clip gets shorter at its start", () => trim(0, "start", 1), 10],
+	["the last clip gets shorter and longer again", () => [trim(2, "end", 7), trim(2, "end", 10)], 10],
+	["the clips get a new order", () => order([2, 0, 1]), 11],
+	["a clip gets faster", () => speed({ clip: 1, rates: [2] }), 9],
+])("a title and a song over the whole video stay over the whole video: %s", async (_, edit, end) => {
+	await pickFilms({ lengths: [2, 4, 5] });
+	putBeside({ tracks: wholeVideo });
+	edit();
+	expect(places()).toEqual({ title: [0, end], song: [0, end] });
+});
+
+test("the only clip is deleted: what lies on it goes, the title and the song over the whole video wait for the next clip", async () => {
+	await pickFilms({ lengths: [4] });
+	putBeside({ tracks: { text: [["title", 0, 4]], caption: [["words", 1, 1]], audio: [["song", 0, 4]] } });
+	expectEdit({ edit: () => deleteClip(0), row: [], after: { title: [0, 4], song: [0, 4] } });
+});
+
+test("trim at the end: each thing keeps its distance to the start of its clip, and nothing goes over the end of the film", async () => {
+	await pickFilms({ lengths: [6, 5] });
+	putBeside({
+		tracks: {
+			text: [["stays", 0.5, 0.5], ["cut", 2.5, 1], ["moves 1", 4, 0.5], ["moves 2", 5, 1], ["next", 6, 1]],
+			caption: [["said", 0, 2], ["half said", 2, 2], ["not said", 4, 2], ["next words", 6, 2]],
+			audio: [["voice", 2.5, 1], ["sound", 5, 0.5], ["song", 5.5, 5.5]],
+		},
+	});
+	expectEdit({
+		edit: () => trim(0, "end", 3),
+		row: [[0, 3], [3, 5]],
+		after: {
+			stays: [0.5, 0.5],
+			cut: [1, 0.5],
+			"moves 1": [1.5, 0.5],
+			"moves 2": [2, 1],
+			next: [3, 1],
+			said: [0, 2],
+			"half said": [2, 1],
+			"next words": [3, 2],
+			voice: [1.5, 1],
+			sound: [2.5, 0.5],
+			song: [3, 5],
+		},
+	});
+});
+
+test("trim at the start: the captions stay with the words of their clip, the later clips take their things along", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6, 5] });
+	const beside = { text: [["text", 2, 1], ["next", 7, 1]], caption: [["gone", 0, 1], ["half", 1, 2], ["word", 3, 2], ["next words", 6, 2]] } satisfies Parameters<typeof putBeside>[0]["tracks"];
+	putBeside({ tracks: beside });
+	const after = { text: [2, 1], next: [5, 1], half: [0, 1], word: [1, 2], "next words": [4, 2] };
+	// The preview shows the same while the finger is on the handle, and also when the finger goes back.
+	const shown = () => places(editor.timeline.getPreviewTracks());
+	scrubElementTrim({ editor, ...clipRef(0), edge: "start", boundarySec: 2 });
+	expect(shown()).toMatchObject(after);
+	scrubElementTrim({ editor, ...clipRef(0), edge: "start", boundarySec: 1 / 30 });
+	expect(shown()).toMatchObject({ next: [6.967, 1], "next words": [5.967, 2] });
+	expectEdit({ edit: () => trim(0, "start", 2), row: [[0, 4], [4, 5]], after });
+	const [, , half] = editor.scenes.getActiveScene().tracks.overlay[1].elements.map(({ trimStart, trimEnd }) => [trimStart / SECOND, trimEnd / SECOND]).reverse();
+	expect(half).toEqual([1, 0]);
+});
+
+test("drag: each thing goes with its clip, and a text over a cut ends where the clips do not follow each other any more", async () => {
+	await pickFilms({ lengths: [2, 4, 5] });
+	putBeside({
+		tracks: {
+			text: [["first", 1, 0.5], ["over the cut", 1.5, 2], ["second", 4, 1], ["over cut 2", 5, 3], ["end card", 11, 1]],
+			caption: [["a", 0, 2], ["b", 2, 4], ["c", 6, 5]],
+			video: [["layer", 7, 1]],
+			audio: [["sound 1", 0, 1], ["sound 2", 1, 3], ["sound 3", 5, 4]],
+		},
+	});
+	expectEdit({
+		edit: () => order([1, 2, 0]),
+		row: [[0, 4], [4, 5], [9, 2]],
+		after: {
+			second: [2, 1],
+			"over cut 2": [3, 3],
+			first: [10, 0.5],
+			"over the cut": [10.5, 0.5],
+			"end card": [11, 1],
+			b: [0, 4],
+			c: [4, 5],
+			a: [9, 2],
+			layer: [5, 1],
+			"sound 3": [3, 4],
+			"sound 1": [9, 1],
+			"sound 2": [10, 1],
+		},
+	});
+	order([2, 0, 1]);
+	expect(places()).toMatchObject({ first: [1, 0.5], second: [4, 1], "over cut 2": [5, 3], c: [6, 5], "sound 3": [5, 4] });
+});
+
+test("trim to one frame: the texts of this clip get short, the texts of the next clip stay on it", async () => {
+	await pickFilms({ lengths: [4, 5] });
+	putBeside({ tracks: { text: [["one", 0, 1], ["two", 2, 2], ["next", 4, 1]], video: [["layer", 1, 2]], audio: [["sound", 1, 2]] } });
+	expectEdit({
+		edit: () => trim(0, "end", 0),
+		row: [[0, 1 / 30], [1 / 30, 5]],
+		after: { one: [0, 0.017], two: [0.017, 0.017], next: [0.033, 1], layer: [0, 2], sound: [0, 2] },
+	});
+});
+
+// The captions of a voice over photos lay on other words after each change of the row.
+test("the captions of a voice over photos or silent films stay with the voice", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [2, 4, 5] });
+	putBeside({ tracks: { caption: [["one", 0, 2], ["two", 2.5, 2], ["three", 7, 2], ["four", 9.5, 1]], audio: [["voice", 0, 10.5]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } })) } });
+	expectEdit({ edit: () => deleteClip(0), row: [[0, 4], [4, 5]], after: { one: [0, 2], two: [2.5, 2], three: [7, 2], voice: [0, 9] } });
+});
+
+test("trim at the end: what was on the clip stays where it was when there is room behind it, and the next clip keeps its things", async () => {
+	await pickFilms({ lengths: [6, 5] });
+	const edit = ({ tracks, to, after }: { tracks: Parameters<typeof putBeside>[0]["tracks"]; to: number; after: Record<string, number[]> }) => {
+		putBeside({ tracks });
+		trim(0, "end", to);
+		expect(places()).toEqual(after);
+		EditorCore.getInstance().command.undo();
+	};
+	edit({ tracks: { text: [["hello", 0.5, 1.5], ["bye", 3.5, 2]] }, to: 3, after: { hello: [0.5, 1.5], bye: [2, 1] } });
+	edit({ tracks: { text: [["hello", 1.5, 0.5], ["bye", 4, 1]] }, to: 3, after: { hello: [1.5, 0.5], bye: [2, 1] } });
+	edit({ tracks: { text: [["long", 3, 3], ["next", 6.2, 2]] }, to: 1.5, after: { long: [0, 1.5], next: [1.7, 2] } });
+	edit({ tracks: { audio: [["sound", 1, 5], ["next", 6.5, 3]] }, to: 2, after: { sound: [1, 1.5], next: [2.5, 3] } });
+});
+
+test("a caption on a photo goes with the voice, not with the music or a short sound, and stays as long as it was", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 4, 4] });
+	putBeside({ tracks: { caption: [["one", 1.5, 2], ["two", 4.5, 3]], audio: [["music", 0, 12]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const [music] = tracks.audio;
+	const sound = (name: string, start: number, length: number) => ({
+		...music,
+		id: name,
+		elements: [{ ...music.elements[0], id: name, name, startTime: mediaTimeFromSeconds({ seconds: start }), duration: mediaTimeFromSeconds({ seconds: length }) }],
+	});
+	const silent = tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } }));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("beep", 4.2, 1)] });
+	deleteClip(2);
+	expect(places()).toEqual({ one: [1.5, 2], two: [4.5, 3], music: [0, 8], beep: [4.2, 1] });
+	editor.command.undo();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("voice", 1, 10)] });
+	deleteClip(0);
+	expect(places()).toEqual({ one: [0.5, 2], two: [3.5, 3], music: [0, 8], voice: [0, 8] });
+});
+
+test("a caption of the music on a deleted photo does not push the captions of the later films away from their words", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 3, 4] });
+	putBeside({ tracks: { caption: [["photo", 4.5, 2], ["film", 7, 2], ["film 2", 9, 2]], audio: [["music", 0, 11]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const row = tracks.main.elements.map((e, clip) => (clip === 1 ? { ...e, params: { ...e.params, muted: true } } : e));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: row } });
+	expectEdit({ edit: () => deleteClip(1), row: [[0, 4], [4, 4]], after: { film: [4, 2], "film 2": [6, 2], music: [0, 8] } });
 });
