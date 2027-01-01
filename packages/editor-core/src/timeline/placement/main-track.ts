@@ -211,11 +211,15 @@ export function moveWithMainTrack({
 
 	const move = <TTrack extends TimelineTrack>(track: TTrack, sounds = new Map<TimelineElement, TimelineElement | undefined>()): TTrack => {
 		const placed = inOrder<TimelineElement>(track.elements).flatMap((element) => place({ element, sounds }) ?? []);
-		// What lay on the end that a clip lost goes to its new end, one before the other. Texts without room get shorter.
+		// What lay on the end that a clip lost goes to its new end, one before the other. Without room for all they get
+		// shorter. One sound alone can go on below the next clip.
 		for (const { start, length } of row) {
-			const texts = placed.filter(({ on, element }) => on?.start === start && !isRetimableElement(element));
-			const total = texts.reduce((sum, text) => sum + text.length, 0);
-			if (total > length) for (const text of texts) text.length = Math.max(2 * halfFrame, (text.length * length) / total);
+			const items = placed.filter(({ on }) => on?.start === start);
+			const total = () => items.reduce((sum, item) => sum + item.length, 0);
+			if (items.length < 2 || total() <= length) continue;
+			for (const item of items) item.length = Math.min(item.length, item.on?.cutOff ? length : start + length - item.start);
+			const part = Math.min(1, length / total());
+			for (const item of items) item.length = Math.max(1, Math.floor(item.length * part));
 		}
 		let room = { clip: -1, until: 0 };
 		for (const item of [...placed].reverse()) {
@@ -227,23 +231,28 @@ export function moveWithMainTrack({
 			room.until = item.start;
 		}
 		if (newOrder) placed.sort((a, b) => a.start - b.start);
+		// What ended with the row or before it does not go over the new end of the row.
+		const endsWithRow = ({ element }: Placed) => element.startTime < oldEnd && endOf(element) <= oldEnd + COVER_SLACK_TICKS;
 		let last = { end: 0, by: 0, newEnd: 0 };
 		for (const [index, item] of placed.entries()) {
 			const { startTime } = item.element;
 			const end = endOf(item.element);
-			// What ended with the row or before it does not go over the new end of the row.
-			const limit = end <= oldEnd + COVER_SLACK_TICKS && startTime < oldEnd ? newEnd + Math.max(0, end - oldEnd) : Number.POSITIVE_INFINITY;
-			if (newOrder) {
-				const following = placed[index + 1]?.start ?? Number.POSITIVE_INFINITY;
-				if (following > item.start) item.length = Math.min(item.length, following - item.start);
-				item.start = Math.max(last.newEnd, Math.min(item.start, limit - item.length));
-			} else {
-				item.start = Math.max(item.start, startTime + last.by - Math.max(0, startTime - last.end), 0);
-			}
-			if (newEnd !== oldEnd || newOrder) {
-				if (limit - item.start >= 2 * halfFrame) item.length = Math.min(item.length, limit - item.start);
-			}
+			const following = placed[index + 1];
+			if ((newOrder || following?.on) && following?.start > item.start) item.length = Math.min(item.length, following.start - item.start);
+			if (newOrder) item.start = Math.max(last.newEnd, endsWithRow(item) ? Math.min(item.start, newEnd - item.length) : item.start);
+			else item.start = Math.max(item.start, startTime + last.by - Math.max(0, startTime - last.end), 0);
 			last = { end, by: item.start + item.length - end, newEnd: item.start + item.length };
+		}
+		let until = newEnd;
+		for (const item of [...placed].reverse()) {
+			if (!newEnd || (newEnd === oldEnd && !newOrder)) break;
+			if (!endsWithRow(item)) continue;
+			const limit = until + (until === newEnd ? Math.max(0, endOf(item.element) - oldEnd) : 0);
+			if (item.start + item.length > limit) {
+				if (limit - item.start < 2 * halfFrame) item.start = Math.max(0, limit - item.length);
+				item.length = Math.max(1, Math.min(item.length, limit - item.start));
+			}
+			until = Math.min(until, item.start);
 		}
 		const moved = new Map(placed.map((item) => [item.element.id, withTimes(item)]));
 		if (track.elements.every((element) => moved.get(element.id) === element)) return track;

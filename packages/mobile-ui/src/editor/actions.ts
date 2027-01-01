@@ -277,6 +277,8 @@ export function scrubElementTrim({
 		editor.timeline.previewElements({ updates: previewUpdates({ before: editor.scenes.getActiveScene().tracks, after: result.after }) });
 	} else if (result.patch) {
 		editor.timeline.previewElements({ updates: [{ trackId, elementId, updates: result.patch }] });
+	} else {
+		editor.timeline.discardPreview();
 	}
 	seekToSeconds({ editor, seconds: result.seekSec });
 }

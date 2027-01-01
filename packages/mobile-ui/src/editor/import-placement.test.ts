@@ -570,11 +570,10 @@ test("drag: each thing goes with its clip, and a text over a cut ends where the 
 test("trim to one frame: the texts of this clip get short, the texts of the next clip stay on it", async () => {
 	await pickFilms({ lengths: [4, 5] });
 	putBeside({ tracks: { text: [["one", 0, 1], ["two", 2, 2], ["next", 4, 1]], video: [["layer", 1, 2]], audio: [["sound", 1, 2]] } });
-	const frame = 0.033;
 	expectEdit({
 		edit: () => trim(0, "end", 0),
 		row: [[0, 1 / 30], [1 / 30, 5]],
-		after: { one: [0, frame], two: [frame, frame], next: [0.067, 1], layer: [0, 2], sound: [0, 2] },
+		after: { one: [0, 0.017], two: [0.017, 0.017], next: [0.033, 1], layer: [0, 2], sound: [0, 2] },
 	});
 });
 
