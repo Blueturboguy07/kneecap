@@ -34,6 +34,7 @@ import { getNativeBridge } from "@kneecap/native-bridge";
 import { loadFontAtlas, loadFonts } from "@kneecap/editor-core/fonts/local-fonts";
 import { useEditor } from "@kneecap/editor-core/react";
 import {
+	closeMainRow,
 	createTextProject,
 	EditorShell,
 	ensurePreviewGpu,
@@ -257,6 +258,11 @@ function HomeScreen({
 		}
 	};
 
+	const openProject = async (id: string) => {
+		await editor.project.loadProject({ id });
+		closeMainRow({ editor });
+	};
+
 	/** The photo picker opens at once. The project is made only when something came in, so Cancel leaves the list as it is. */
 	const newProject = async () => {
 		const media = await runImport((onProgress) => loadPickedMedia({ onProgress }));
@@ -326,7 +332,7 @@ function HomeScreen({
 							duration={p.duration}
 							updatedAt={p.updatedAt}
 							disabled={busy}
-							onOpen={() => void run(() => editor.project.loadProject({ id: p.id }), { open: true })}
+							onOpen={() => void run(() => openProject(p.id), { open: true })}
 							onDelete={() => {
 								if (!window.confirm(`Delete “${p.name}”? This can’t be undone.`)) return;
 								void run(() => editor.project.deleteProjects({ ids: [p.id] }), { open: false });
