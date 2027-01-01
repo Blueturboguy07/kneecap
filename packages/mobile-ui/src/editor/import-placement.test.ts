@@ -463,10 +463,12 @@ test("Delete: the later texts, captions, sounds and layers go with their clips; 
 			a: [0, 2],
 			d: [2, 2],
 			layer: [4, 1],
-			"sound over its end": [2, 2],
+			"sound over its end": [2, 1],
 			"late sound": [5, 2],
 		},
 	});
+	// The sound goes on at the same place of its file, so it stays in time with the picture.
+	expect(beginnings()).toEqual({ "sound over its end": 1 });
 });
 
 const wholeVideo = { text: [["title", 0, 11]], audio: [["song", 0, 11]] } satisfies Parameters<typeof putBeside>[0]["tracks"];
@@ -585,7 +587,7 @@ test.each([
 test("trim at the start gives the same as split and delete of the first part", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6, 5] });
-	putBeside({ tracks: { ...onFirst, video: [], audio: [["beep", 0, 1], ["sound 2", 4.5, 1], ["next sound", 6, 2]] } });
+	putBeside({ tracks: onFirst });
 	putLineAt(2);
 	splitAtPlayhead({ editor, ref: clipRef(0) });
 	deleteClip(0);
@@ -594,7 +596,8 @@ test("trim at the start gives the same as split and delete of the first part", a
 	editor.command.undo();
 	trim(0, "start", 2);
 	expect(places()).toEqual(split);
-	expect(beginnings()).toEqual({ half: 1 });
+	expect(split).toEqual(onSamePicture);
+	expect(beginnings()).toEqual({ half: 1, layer: 1, sound: 1 });
 });
 
 test("trim at the start of a 2x clip with fades: things stay on the same picture, a title over the clip and long music stay", async () => {
@@ -807,7 +810,41 @@ test("a caption on a photo goes with the voice, not with the music or a short so
 	editor.command.undo();
 	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("voice", 1, 10)] });
 	deleteClip(0);
-	expect(places()).toEqual({ one: [0.5, 2], two: [3.5, 3], music: [0, 8], voice: [0, 8] });
+	// What was said over the deleted photo goes with it.
+	expect(places()).toEqual({ two: [0.5, 3], music: [0, 8], voice: [0, 7] });
+	expect(beginnings()).toEqual({ voice: 3 });
+});
+
+// Up to 1.0.25 the app took the music for the voice when the voice was longer than the film.
+test.each<[string, () => void, Record<string, number[]>]>([
+	["a clip is deleted", () => deleteClip(1), { one: [1, 2], two: [4.5, 1], three: [6, 1.5], four: [9, 2], music: [0, 6], voice: [0, 12] }],
+	["the last clip gets shorter", () => trim(2, "end", 7), { one: [1, 2], two: [4.5, 1], three: [6, 1.5], four: [9, 2], music: [0, 7], voice: [0, 12] }],
+])("the captions of a voice that is longer than the film and the music stay with the voice: %s", async (_, edit, after) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [3, 3, 3] });
+	putBeside({ tracks: { caption: [["one", 1, 2], ["two", 4.5, 1], ["three", 6, 1.5], ["four", 9, 2]], audio: [["music", 0, 9]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const [music] = tracks.audio;
+	const voice = { ...music, id: "voice", elements: [{ ...music.elements[0], id: "voice", name: "voice", duration: mediaTimeFromSeconds({ seconds: 12 }) }] };
+	const silent = tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } }));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, voice] });
+	edit();
+	expect(places()).toEqual(after);
+});
+
+test("Delete: each word of a caption over the cut stays with its clip", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 2, 4] });
+	putBeside({ tracks: { caption: [["talk", 3, 4]] } });
+	const word = (text: string, start: number) => ({ text, startTime: mediaTimeFromSeconds({ seconds: start }), endTime: mediaTimeFromSeconds({ seconds: start + 0.5 }) });
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({
+		...tracks,
+		overlay: tracks.overlay.map((track) => (track.type === "caption" ? { ...track, elements: track.elements.map((e) => ({ ...e, words: [word("first", 0.2), word("deleted", 1.5), word("last", 3.2)] })) } : track)),
+	});
+	expectEdit({ edit: () => deleteClip(1), row: [[0, 4], [4, 4]], after: { talk: [3, 2] } });
+	const [caption] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "caption" ? track.elements : []));
+	expect(caption.words.map(({ text, startTime }) => [text, startTime / SECOND])).toEqual([["first", 0.2], ["last", 1.2]]);
 });
 
 test("a caption of the music on a deleted photo does not push the captions of the later films away from their words", async () => {
