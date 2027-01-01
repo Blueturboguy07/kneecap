@@ -797,15 +797,18 @@ for speed in [2, 4, 5] {
 check(try soundFiles() == soundFilesBefore, "the sound files of the faster clips are gone after the export")
 
 // --- 18. The reader of AVFoundation can wait for a picture for ever. Here it waits on purpose. ---
-print("== 18. An export that stops starts again one time, then it ends with an error; Cancel ends it at once ==")
+print("== 18. An export that stops starts again one time; a slow export is not an error; Cancel ends it at once ==")
 do {
 	let edl = try EdlDecoder.decode(jsObject: edlJson)
 	let fixture = fixtureURL
 	let stalledURL = workDir.appendingPathComponent("stalled.mp4")
 	let patience = EdlExporter.patience
 	let hold = DispatchSemaphore(value: 0)
-	func export(stopIn tries: [Int], handle: EdlExportHandle = EdlExportHandle(), seen: Progress = Progress()) async -> Result<EdlExportResult, Error> {
-		EdlExporter.beforePicture = { attempt, picture in if picture == 20, tries.contains(attempt) { hold.wait() } }
+	func export(stopIn tries: [Int], slow: Double = 0, handle: EdlExportHandle = EdlExportHandle(), seen: Progress = Progress()) async -> Result<EdlExportResult, Error> {
+		EdlExporter.beforePicture = { attempt, picture in
+			guard picture == 20 else { return }
+			if tries.contains(attempt) { hold.wait() } else { Thread.sleep(forTimeInterval: slow) }
+		}
 		do {
 			return .success(try await EdlExporter.export(
 				edl: edl, resolveAssetURL: { _ in fixture }, outputURL: stalledURL, handle: handle, onProgress: { seen.add($0) }
@@ -830,6 +833,11 @@ do {
 		let eachPicture = pictures.instructions.allSatisfy { ($0 as! EdlVideoCompositionInstruction).containsTweening }
 		check(eachPicture == isSlow, isSlow ? "a slow clip: each picture is composed" : "a clip at 1x: AVFoundation may use a picture again")
 	}
+
+	// A slow phone: in each try one picture needs longer than the patience (a twentieth of the real one).
+	EdlExporter.patience = patience.map { $0 / 20 }
+	let slow = await export(stopIn: [], slow: 2.5)
+	check((try? slow.get()) != nil, "a picture that needs longer than the patience in each try is not an error")
 
 	EdlExporter.patience = [1, 1]
 	let progress = Progress()
