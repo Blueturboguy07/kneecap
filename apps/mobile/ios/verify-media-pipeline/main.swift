@@ -35,7 +35,7 @@ guard FileManager.default.fileExists(atPath: fixtureURL.path) else {
 	fail("fixture not found at \(fixtureURL.path)")
 }
 
-let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-verify-\(UUID().uuidString)")
+let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("verify-kneecap-\(UUID().uuidString)")
 try! FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: workDir) }
 
@@ -136,6 +136,24 @@ Task {
 		check(!left.contains(where: exists), "the files of stopped exports are gone")
 		check((kept + [late]).allSatisfy(exists), "media, preview films, small pictures, finished films and an export of now stay")
 		for url in kept + [late] { try? FileManager.default.removeItem(at: url) }
+
+		print("== 6. A film that is cut off: the reason is the file, and no half preview film stays ==")
+		let whole = workDir.appendingPathComponent("whole.mp4"), cut = workDir.appendingPathComponent("cut.mp4"), half = workDir.appendingPathComponent("half.mp4")
+		guard let pass = AVAssetExportSession(asset: AVURLAsset(url: fixtureURL), presetName: AVAssetExportPresetPassthrough) else { fail("no export session") }
+		pass.outputURL = whole
+		pass.outputFileType = .mp4
+		pass.shouldOptimizeForNetworkUse = true // the list of the samples comes first
+		await pass.export()
+		let bytes = try Data(contentsOf: whole)
+		try bytes.prefix(bytes.count * 6 / 10).write(to: cut)
+		do {
+			_ = try await ProxyTranscoder.transcode(sourceURL: cut, outputURL: half, spec: ProxySpec(targetShortEdge: 270, shortGopInterval: 15))
+			fail("a film that is cut off must not convert")
+		} catch {
+			let fault = ImportFault.payload(error)
+			check(fault["reason"] as? String == "format", "the reason is \"format\" (\(fault["error"] ?? ""))")
+		}
+		check(!FileManager.default.fileExists(atPath: half.path), "no half preview film stays")
 
 		print("\nALL CHECKS PASSED")
 		exitCode = 0
