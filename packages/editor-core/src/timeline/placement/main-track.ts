@@ -115,7 +115,7 @@ const MIN_ROOM_TICKS = TICKS_PER_SECOND / 2;
  * - Delete: what lies fully on the clip goes with it. What goes over its end moves to the cut.
  * - Trim at the end: what lies on the part that went away moves to the end of what is left, behind what was there.
  * - Trim at the beginning: what starts on the clip stays on the same picture. What lies fully on the part that went away goes
- *   with it. What ends after it loses its own beginning.
+ *   with it. What ends after it loses its own beginning, but a song from the first picture on keeps it.
  * - New order: a text ends where the clips below it no longer follow each other. A sound runs up to the next one.
  * A text or caption over a cut ends with its picture when that comes earlier, so it does not push what comes after it. A
  * sound or a film keeps its own length, but nothing that ended with the row goes over its new end.
@@ -225,7 +225,11 @@ export function moveWithMainTrack({
 
 		// Music that goes on behind the film lies over the whole film too.
 		const isLonger = !isCaption && startTime <= halfFrame && end > oldEnd;
-		const head = isLonger || (first.head < 0 && covers({ element, clip: first.clip })) ? 0 : first.head;
+		// A song from the first picture on keeps its beginning. A sound that ends with the clip is the sound of the clip, and one
+		// without its own beginning lost it at an earlier trim: both belong to the picture.
+		const clipEnd = endOf(first.clip);
+		const isSong = element.type === "audio" && startTime <= halfFrame && (end > clipEnd + halfFrame || (!element.trimStart && end < clipEnd - halfFrame));
+		const head = isLonger || isSong || (first.head < 0 && covers({ element, clip: first.clip })) ? 0 : first.head;
 		const front = Math.max(0, head - (startTime - first.clip.startTime));
 		const lost = head > 0 ? front : 0;
 		const start = lost ? first.start : timeOn({ ...first, head }, { time: startTime });

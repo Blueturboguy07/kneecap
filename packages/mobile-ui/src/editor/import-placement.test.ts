@@ -565,6 +565,23 @@ test("trim at the start: each thing stays on the same picture, a cut sound goes 
 	expect(places()).toMatchObject({ "starts before": [2, 1], after: [4, 1], "over the end": [5, 2], next: [7.5, 1], half: [2, 1], sound: [2, 2], "next sound": [6, 2] });
 });
 
+test.each([
+	["over more clips", [4, 4, 4], 9, { song: [0, 9], next: [8, 1] }],
+	["on the only clip", [12], 9, { song: [0, 9], next: [8, 1] }],
+	["up to the end of the film", [4, 8], 11.5, { song: [0, 10], next: [8, 1] }],
+	["the sound of the clip", [4, 4, 4], 4, { song: [0, 2], next: [8, 1] }],
+	["only on the part that goes away", [4, 4, 4], 1.5, { next: [8, 1] }],
+])("trim at the start of the first clip: a song from 0:00 keeps its beginning: %s", async (_, lengths, length, after) => {
+	await pickFilms({ lengths });
+	putBeside({ tracks: { text: [["next", 10, 1]], audio: [["song", 0, length]] } });
+	trim(0, "start", 2);
+	expect(places()).toEqual(after as never);
+	expect(beginnings()).toEqual(length === 4 ? { song: 2 } : {});
+	// The beginning comes back: the song still starts with the film.
+	trim(0, "start", -2);
+	if (length > 4) expect(places().song?.[0]).toBe(0);
+});
+
 test("trim at the start gives the same as split and delete of the first part", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6, 5] });
