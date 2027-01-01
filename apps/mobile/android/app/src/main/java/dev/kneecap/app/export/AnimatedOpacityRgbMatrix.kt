@@ -11,8 +11,9 @@ import dev.kneecap.app.edl.EdlClip
  * its RGB-matrix shader preserves the input alpha — there is no built-in
  * time-varying alpha effect for a single item. But the base sequence's
  * frames land over kneecap's canvas background, which the Android exporter
- * renders as BLACK (its gaps are black frames), and over black `alpha *
- * colour` and `colour * alpha` are the same picture. So scaling RGB by the
+ * renders as BLACK here (its gaps are black frames; over another colour
+ * `EdlToComposition` gives the opacity to the compositor and does not use this
+ * class), and over black `alpha * colour` and `colour * alpha` are the same picture. So scaling RGB by the
  * evaluated opacity reproduces the preview's fade exactly for main-track
  * clips. Picture-in-picture clips composite over other video, where alpha
  * genuinely matters — those get their per-frame alpha from the compositor

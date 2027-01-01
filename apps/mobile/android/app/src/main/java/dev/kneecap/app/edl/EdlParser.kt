@@ -54,7 +54,15 @@ object EdlParser {
             sceneId = o.getString("sceneId"),
             sceneName = o.getString("sceneName"),
             durationTicks = o.getLong("durationTicks"),
+            backgroundRgb = parseBackground(o.optJSONObject("background")),
         )
+    }
+
+    /** `#RGB` and `#RRGGBB`. Black for anything else, as on the iPhone. */
+    private fun parseBackground(o: JSONObject?): Int {
+        val hex = o?.takeIf { it.optString("type") == "color" }?.optString("color")?.trim()?.removePrefix("#") ?: return 0
+        val six = if (hex.length == 3) hex.map { "$it$it" }.joinToString("") else hex
+        return if (six.length == 6) six.toIntOrNull(16) ?: 0 else 0
     }
 
     private fun parseRational(o: JSONObject): EdlRational =
