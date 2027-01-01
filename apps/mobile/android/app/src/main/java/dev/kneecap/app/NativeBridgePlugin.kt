@@ -29,6 +29,7 @@ import dev.kneecap.app.edl.EdlParseException
 import dev.kneecap.app.edl.EdlParser
 import dev.kneecap.app.export.Media3Exporter
 import dev.kneecap.app.export.PrerenderedOverlay
+import dev.kneecap.app.export.removeOldExports
 import dev.kneecap.app.export.ticksToUs
 import dev.kneecap.app.media.MediaImporter
 import dev.kneecap.app.media.MediaPickerIntents
@@ -524,6 +525,7 @@ class NativeBridgePlugin : Plugin() {
 
 		val outputDir = File(context.noBackupFilesDir, "exports")
 		if (!outputDir.exists()) outputDir.mkdirs()
+		removeOldExports(outputDir)
 		val extension = if (edl.output.container == "webm") "webm" else "mp4"
 		val outputFile = File(outputDir, "export-${UUID.randomUUID()}.$extension")
 
