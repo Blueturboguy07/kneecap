@@ -83,6 +83,15 @@ class FilmTimesTest {
         assertEquals(listOf(0L, ticks(3.0), ticks(6.0) - overlap, ticks(9.0) - overlap), film.tracks.first().clips.map { it.startTicks })
     }
 
+    /** "Slide" and "Zoom" of the sheet: the preview and the iPhone show each kind as a fade. */
+    @Test
+    fun `another kind of transition has the times of a fade`() {
+        val edl = project("a" to 0.5, "b" to 1.0)
+        val film = FilmTimes.of(edl.copy(transitions = edl.transitions.zip(listOf("slide", "zoom")) { it, kind -> it.copy(kind = kind) }))
+        assertEquals(starts(FilmTimes.of(edl)), starts(film))
+        assertEquals(ticks(10.5), timelineEndTicks(film))
+    }
+
     @Test
     fun `a project without a fade does not change`() {
         val edl = project()

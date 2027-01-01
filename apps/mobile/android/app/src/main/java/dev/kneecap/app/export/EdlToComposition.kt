@@ -38,10 +38,8 @@ import dev.kneecap.app.edl.EdlTransform
  *                           layer or a cross-fade follows.
  *   next..               -> one sequence per clip on an `overlay` track of
  *                           `trackType` video/graphic (PiP-style layers).
- *   next..               -> one sequence per CROSS-FADE transition
- *                           (non-crossfade `EdlTransition.kind`s degrade to a
- *                           hard cut, i.e. contribute NO sequence — plan §2.3
- *                           rule 3/4).
+ *   next..               -> one sequence per transition. Each kind is a
+ *                           cross-fade, as in the preview and on the iPhone.
  *   next                 -> base sequence: every main-track video/image clip,
  *                           hard-cut, in order. Always fully opaque. A clip
  *                           after a cross-fade starts here at the end of the
@@ -204,13 +202,6 @@ object EdlToComposition {
         // -- one sequence per cross-fade transition ---------------------------
         val clipsByStart = mainClips
         for (transition in edl.transitions) {
-            if (TransitionAlphaMath.classify(transition.kind) != TransitionAlphaMath.TransitionKind.CROSSFADE) {
-                // v1 scope cut (plan §2.3 rule 4): degrades to the base
-                // sequence's own hard cut. Not an error — an unrecognized
-                // transition kind on the main track is expected to become a
-                // plain cut, same as "no transition specified."
-                continue
-            }
             val afterIdx = clipsByStart.indexOfFirst { it.clipId == transition.afterClipId }
             if (afterIdx < 0) {
                 throw ExportUnsupportedException(

@@ -58,21 +58,4 @@ class TransitionAlphaMathTest {
             TransitionAlphaMath.Window(startUs = 2_000, endUs = 1_000)
         }
     }
-
-    @Test
-    fun `classify recognizes crossfade spellings`() {
-        assertEquals(TransitionAlphaMath.TransitionKind.CROSSFADE, TransitionAlphaMath.classify("crossfade"))
-        assertEquals(TransitionAlphaMath.TransitionKind.CROSSFADE, TransitionAlphaMath.classify("cross-fade"))
-        assertEquals(TransitionAlphaMath.TransitionKind.CROSSFADE, TransitionAlphaMath.classify("cross_fade"))
-        assertEquals(TransitionAlphaMath.TransitionKind.CROSSFADE, TransitionAlphaMath.classify("dissolve"))
-        assertEquals(TransitionAlphaMath.TransitionKind.CROSSFADE, TransitionAlphaMath.classify("CrossFade"))
-    }
-
-    @Test
-    fun `classify degrades unknown kinds to a hard cut, not a crash`() {
-        assertEquals(TransitionAlphaMath.TransitionKind.UNSUPPORTED_HARD_CUT, TransitionAlphaMath.classify("wipe"))
-        assertEquals(TransitionAlphaMath.TransitionKind.UNSUPPORTED_HARD_CUT, TransitionAlphaMath.classify("slide"))
-        assertEquals(TransitionAlphaMath.TransitionKind.UNSUPPORTED_HARD_CUT, TransitionAlphaMath.classify(""))
-        assertEquals(TransitionAlphaMath.TransitionKind.UNSUPPORTED_HARD_CUT, TransitionAlphaMath.classify("nonsense"))
-    }
 }

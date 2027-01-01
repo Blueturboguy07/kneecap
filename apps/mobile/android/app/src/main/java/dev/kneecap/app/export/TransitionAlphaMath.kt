@@ -62,18 +62,4 @@ object TransitionAlphaMath {
         val elapsed = (presentationTimeUs - window.startUs).toDouble()
         return (elapsed / window.durationUs.toDouble()).toFloat()
     }
-
-    /** v1 scope (plan §2.3 rule 4): cross-fade is the only transition kind
-     * with a real alpha curve. Everything else maps to a hard cut (the base
-     * sequence's own natural behavior) rather than shipping a transition
-     * that only half-works — same "cut, don't ship inconsistent" posture as
-     * the golden-frame gate (plan §2.3 rule 3). Wipe/slide are listed in the
-     * plan's v1 effect surface but need a position-ramp, not an alpha-ramp;
-     * out of scope for this pass (see `not_done`). */
-    enum class TransitionKind { CROSSFADE, UNSUPPORTED_HARD_CUT }
-
-    fun classify(rawKind: String): TransitionKind = when (rawKind.lowercase()) {
-        "crossfade", "cross-fade", "cross_fade", "dissolve" -> TransitionKind.CROSSFADE
-        else -> TransitionKind.UNSUPPORTED_HARD_CUT
-    }
 }

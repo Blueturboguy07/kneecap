@@ -12,10 +12,9 @@ import dev.kneecap.app.edl.EdlTrackKind
  * another track moves with that clip and keeps its length. No Android type here: `FilmTimesTest` runs on a plain JVM.
  */
 object FilmTimes {
-    /** The length of the fade after each clip that has one. Another kind of transition is a cut. */
-    fun fades(edl: Edl): Map<String, Long> = edl.transitions
-        .filter { TransitionAlphaMath.classify(it.kind) == TransitionAlphaMath.TransitionKind.CROSSFADE }
-        .associate { it.afterClipId to it.durationTicks }
+    /** The length of the fade after each clip that has one. Each kind ("slide" and "zoom" too) is a fade, as in the
+     *  preview and on the iPhone. */
+    fun fades(edl: Edl): Map<String, Long> = edl.transitions.associate { it.afterClipId to it.durationTicks }
 
     fun of(edl: Edl): Edl {
         val main = edl.mainTrack() ?: return edl
@@ -48,7 +47,7 @@ object FilmTimes {
             },
             // A fade between two clips that are too short for one is a cut. An unknown clip stays: the export names it.
             transitions = edl.transitions
-                .filter { it.afterClipId !in starts || it.afterClipId !in fades || it.afterClipId in overlaps }
+                .filter { it.afterClipId !in starts || it.afterClipId in overlaps }
                 .map { it.copy(durationTicks = overlaps[it.afterClipId] ?: it.durationTicks) },
             overlays = edl.overlays.map { it.copy(startTicks = inFilm(it.startTicks)) },
             meta = edl.meta.copy(durationTicks = 0L),
