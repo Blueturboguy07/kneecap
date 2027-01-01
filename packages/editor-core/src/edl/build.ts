@@ -536,7 +536,7 @@ export function buildEdl({
 	// Both phones move the start of a text to its time in the film, but they keep its length. So the length of the film goes
 	// out here: a title over the whole video ends with the last clip, as in the preview.
 	const film = applyTransitionsToSceneTracks({ tracks: scene.tracks, transitions: scene.transitions });
-	const filmDurations = new Map(film.overlay.flatMap((track) => track.elements).map((element) => [element.id, element.duration]));
+	const filmDurations = new Map(film.overlay.flatMap<TimelineElement>((track) => track.elements).map((element) => [element.id, element.duration]));
 
 	const tracks: EdlTrack[] = orderTracks({ tracks: scene.tracks }).map(
 		({ track, kind, zIndex }) => {
