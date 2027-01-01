@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { partOf } from "../../../editor-core/src/test-support/part-of";
 import type { SceneTracks } from "@kneecap/editor-core/timeline";
 import { friendlyClipNames, isMachineFileName } from "./clip-names";
 import { importedItemName } from "./use-media-import";
 
-function element(id: string, type: string, name: string, startTime: number) {
+function element({ id, type, name, startTime }: { id: string; type: string; name: string; startTime: number }) {
 	return { id, type, name, startTime };
 }
 
@@ -16,11 +17,11 @@ function tracks({
 	overlay?: ReturnType<typeof element>[][];
 	audio?: ReturnType<typeof element>[][];
 }): SceneTracks {
-	return {
+	return partOf<SceneTracks>({
 		main: { id: "main", elements: main },
 		overlay: overlay.map((elements, i) => ({ id: `o${i}`, elements })),
 		audio: audio.map((elements, i) => ({ id: `a${i}`, elements })),
-	} as unknown as SceneTracks;
+	});
 }
 
 describe("isMachineFileName", () => {
@@ -45,9 +46,9 @@ describe("friendlyClipNames", () => {
 		const names = friendlyClipNames({
 			tracks: tracks({
 				// Out of order on purpose: numbering follows start time.
-				main: [element("v2", "video", "11111111.mov", 50), element("v1", "video", "22222222.mov", 0)],
-				overlay: [[element("p1", "image", uuid, 0), element("p2", "image", "beach.png", 10), element("t1", "text", "", 0)]],
-				audio: [[element("a1", "audio", "33333333.m4a", 0)]],
+				main: [element({ id: "v2", type: "video", name: "11111111.mov", startTime: 50 }), element({ id: "v1", type: "video", name: "22222222.mov", startTime: 0 })],
+				overlay: [[element({ id: "p1", type: "image", name: uuid, startTime: 0 }), element({ id: "p2", type: "image", name: "beach.png", startTime: 10 }), element({ id: "t1", type: "text", name: "", startTime: 0 })]],
+				audio: [[element({ id: "a1", type: "audio", name: "33333333.m4a", startTime: 0 })]],
 			}),
 		});
 		expect(names.get("v1")).toBe("Video 1");

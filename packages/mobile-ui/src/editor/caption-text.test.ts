@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { partOf } from "../../../editor-core/src/test-support/part-of";
 import type { CaptionWord } from "@kneecap/editor-core/timeline";
 import { captionText, rewriteCaptionWords } from "./caption-text";
 
-const t = (n: number) => n as CaptionWord["startTime"];
+const t = (n: number) => partOf<CaptionWord["startTime"]>(n);
 const words: CaptionWord[] = [
 	{ text: "hello", startTime: t(1000), endTime: t(2000) },
 	{ text: "wrold", startTime: t(2000), endTime: t(3500) },

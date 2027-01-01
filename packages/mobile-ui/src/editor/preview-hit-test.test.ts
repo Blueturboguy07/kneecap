@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { partOf } from "../../../editor-core/src/test-support/part-of";
 import type { MediaAsset } from "@kneecap/editor-core";
 import type { TimelineElement } from "@kneecap/editor-core/timeline";
 import { pointInElement } from "./preview-hit-test";
@@ -8,16 +9,16 @@ import { pointInElement } from "./preview-hit-test";
 const CANVAS = { canvasWidth: 1080, canvasHeight: 1920 };
 
 const media = new Map<string, MediaAsset>([
-	["m1", { id: "m1", width: 1920, height: 1080 } as MediaAsset],
+	["m1", partOf<MediaAsset>({ id: "m1", width: 1920, height: 1080 })],
 ]);
 
 function videoElement(params: Record<string, number> = {}): TimelineElement {
-	return {
+	return partOf<TimelineElement>({
 		id: "el-1",
 		type: "video",
 		mediaId: "m1",
 		params,
-	} as unknown as TimelineElement;
+	});
 }
 
 describe("pointInElement (preview hit-testing geometry)", () => {
@@ -61,7 +62,7 @@ describe("pointInElement (preview hit-testing geometry)", () => {
 	});
 
 	it("returns false for elements without resolvable source dims (text)", () => {
-		const text = { id: "t1", type: "text", params: {} } as unknown as TimelineElement;
+		const text = partOf<TimelineElement>({ id: "t1", type: "text", params: {} });
 		expect(pointInElement({ element: text, mediaById: media, ...CANVAS, x: 540, y: 960 })).toBe(false);
 	});
 });

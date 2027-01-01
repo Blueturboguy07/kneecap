@@ -300,8 +300,8 @@ describe("applyDeadSpaceCutToTracks", () => {
 		const at = (seconds: number) => mediaTimeFromSeconds({ seconds });
 		const target = buildVideoElement({ id: "x", startTime: ZERO_MEDIA_TIME });
 		const next = buildVideoElement({ id: "next", startTime: at(10), duration: at(5) });
-		const sound = (id: string, start: number, length: number) => buildAudioElement({ id, startTime: at(start), duration: at(length) });
-		const caption = (id: string, start: number, length: number, words: number[]): CaptionElement => ({
+		const sound = ({ id, start, length }: { id: string; start: number; length: number }) => buildAudioElement({ id, startTime: at(start), duration: at(length) });
+		const caption = ({ id, start, length, words }: { id: string; start: number; length: number; words: number[] }): CaptionElement => ({
 			id,
 			type: "caption",
 			name: id,
@@ -312,10 +312,10 @@ describe("applyDeadSpaceCutToTracks", () => {
 			params: {},
 			words: words.map((time) => ({ text: `at ${start + time}`, startTime: at(time), endTime: at(time + 0.5) })),
 		});
-		const captions: CaptionTrack = { id: "captions", type: "caption", name: "Captions", hidden: false, elements: [caption("a", 1, 1, [0]), caption("over the gap", 3, 5, [0, 4]), caption("last", 11, 1, [0])] };
-		const tracks = buildTracks({ main: [target, next], audio: [sound("song", 0, 15), sound("in the gap", 5, 1)] });
+		const captions: CaptionTrack = { id: "captions", type: "caption", name: "Captions", hidden: false, elements: [caption({ id: "a", start: 1, length: 1, words: [0] }), caption({ id: "over the gap", start: 3, length: 5, words: [0, 4] }), caption({ id: "last", start: 11, length: 1, words: [0] })] };
+		const tracks = buildTracks({ main: [target, next], audio: [sound({ id: "song", start: 0, length: 15 }), sound({ id: "in the gap", start: 5, length: 1 })] });
 		const after = applyDeadSpaceCutToTracks({
-			tracks: { ...tracks, overlay: [captions], audio: [...tracks.audio, { ...tracks.audio[0], id: "more", elements: [sound("over the end", 6, 2), sound("later", 12, 1)] }] },
+			tracks: { ...tracks, overlay: [captions], audio: [...tracks.audio, { ...tracks.audio[0], id: "more", elements: [sound({ id: "over the end", start: 6, length: 2 }), sound({ id: "later", start: 12, length: 1 })] }] },
 			ref: { trackId: "main-track", elementId: "x" },
 			pieces: planDeadSpaceCut({ element: target, segments: [{ startSec: 1, endSec: 4 }, { startSec: 6.5, endSec: 9 }], fps: FPS }),
 			fps: FPS,

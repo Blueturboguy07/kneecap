@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { partOf } from "../../../editor-core/src/test-support/part-of";
 import { EditorCore, type TProject } from "@kneecap/editor-core";
 import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline";
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
@@ -637,7 +638,7 @@ test.each([
 	await pickFilms({ lengths });
 	putBeside({ tracks: { text: [["next", 10, 1]], audio: [["song", 0, length]] } });
 	trim(0, "start", 2);
-	expect(places()).toEqual(after as never);
+	expect(places()).toEqual(partOf(after));
 	expect(beginnings()).toEqual(length === 4 ? { song: 2 } : {});
 	// The beginning comes back: the song still starts with the film.
 	trim(0, "start", -2);
