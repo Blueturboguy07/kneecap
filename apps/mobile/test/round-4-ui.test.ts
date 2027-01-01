@@ -178,8 +178,8 @@ describe("item 2: a preview drag moves the element under the finger", () => {
 		const pickedBranch = down.slice(picked, fallback);
 		expect(pickedBranch).toContain("selectElement({ editor, ref: picked.ref });");
 		expect(pickedBranch).toMatch(/openSession\(\{\s*pointers: new Map\(\[\[event\.pointerId, point\]\]\),\s*element: picked\.element,\s*target: picked\.ref,/);
-		// A second finger joins the pinch of the open session (unchanged).
-		expect(down).toMatch(/existing\.pointers\.set\(event\.pointerId, point\);\s*reanchor\(existing\);/);
+		// A second finger joins the pinch of the open session. It joins inside reanchor, after the current place is read: so the picture does not jump.
+		expect(down).toMatch(/reanchor\(existing, \(\) => existing\.pointers\.set\(event\.pointerId, point\)\);/);
 	});
 });
 
