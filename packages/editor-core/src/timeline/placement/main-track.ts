@@ -96,7 +96,14 @@ interface Placed {
 	scaled?: boolean;
 	/** It lies fully on this clip, and the clip lost its end. `cutOff`: it lies on the part that went away. */
 	on?: { start: number; length: number; cutOff: boolean };
+	/** Its clip got shorter or went away, so it ends before the next one in its track, which stays on its own clip. */
+	gives?: boolean;
+	/** A caption that goes with a voice beside the row and not with its clip. */
+	withVoice?: boolean;
 }
+
+/** Less than this is too short to see or hear, so then all on the clip get shorter. */
+const MIN_ROOM_TICKS = TICKS_PER_SECOND / 2;
 
 /**
  * The scene with a new main row. Each text, caption, sound and layer moves together with the clip on which it starts and
@@ -104,8 +111,8 @@ interface Placed {
  * video stays over the whole video.
  * - Speed: what starts on the clip stays on the same picture, and a text or caption gets shorter or longer with the clip.
  * - Delete: what lies fully on the clip goes with it. What goes over its end moves to the cut.
- * - Trim: what lies on the part that went away moves to the end of what is left. Captions stay with the words of the clip, so
- *   the captions of the words that went away go too.
+ * - Trim: what lies on the part that went away moves to the end of what is left, behind what was there. Captions stay with the
+ *   words of the clip, so the captions of the words that went away go too.
  * - New order: a text ends where the clips below it no longer follow each other. A sound runs up to the next one.
  * A text or caption over a cut ends with its picture when that comes earlier, so it does not push what comes after it. A
  * sound or a film keeps its own length, but nothing that ended with the row goes over its new end.
@@ -179,13 +186,15 @@ export function moveWithMainTrack({
 		}
 		const isCaption = element.type === "caption";
 		if (isCaption && isSilent(first.clip)) {
-			// The words come from a voice beside the row, so the caption goes with the voice.
-			const sound = [...sounds.keys()].find((sound) => sound.startTime - halfFrame < startTime && startTime < endOf(sound));
+			// The words come from a voice beside the row, so the caption goes with the voice: not with a short sound below its first
+			// word, and not with the music, which is longer than the voice.
+			const heard = (sound: TimelineElement) => Math.min(end, endOf(sound)) - Math.max(startTime, sound.startTime);
+			const [sound] = [...sounds.keys()].filter((sound) => heard(sound) * 2 >= duration).sort((a, b) => heard(b) - heard(a) || a.duration - b.duration);
 			if (sound) {
 				const moved = sounds.get(sound);
 				const start = startTime + (moved?.startTime ?? 0) - sound.startTime;
-				const length = Math.min(duration, moved ? endOf(moved) - start : 0);
-				return length > 0 ? { element, start, length } : null;
+				const length = moved ? Math.min(duration, endOf(moved) + Math.max(0, end - endOf(sound)) - start) : 0;
+				return length > 0 ? { element, start, length, gives: true, withVoice: true } : null;
 			}
 		}
 		const endClip = clipAt(end) ?? first;
@@ -200,23 +209,38 @@ export function moveWithMainTrack({
 		const shorter = first.next && first.speed === null && first.length < first.clip.duration;
 		const cutOff = first.speed === null && start >= first.start + first.length;
 		const on = shorter && inside && last === first ? { start: first.start, length: first.length, cutOff } : undefined;
-		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration, on };
+		const gives = first.speed === null && first.length < first.clip.duration;
+		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration, on, gives };
 		const change = endFrom({ element, first, last, head: last === first ? head : 0 }) - start - duration;
 		const mayGrow = !newOrder && !(sameLength(first) && sameLength(last));
 		const length = duration + (mayGrow ? change : Math.min(0, change));
 		if (length <= 0) return null;
 		const front = cutOff ? endOf(first.clip) - startTime : Math.max(0, head - (startTime - first.clip.startTime));
-		return { element, start, length, front, scaled: first.speed !== null || last.speed !== null, on };
+		return { element, start, length, front, scaled: first.speed !== null || last.speed !== null, on, gives };
 	};
 
 	const move = <TTrack extends TimelineTrack>(track: TTrack, sounds = new Map<TimelineElement, TimelineElement | undefined>()): TTrack => {
-		const placed = inOrder<TimelineElement>(track.elements).flatMap((element) => place({ element, sounds }) ?? []);
-		// What lay on the end that a clip lost goes to its new end, one before the other. Without room for all they get
-		// shorter. One sound alone can go on below the next clip.
+		let placed = inOrder<TimelineElement>(track.elements).flatMap((element) => place({ element, sounds }) ?? []);
+		// A caption of a voice gives its place to the words of a clip, or it pushes all later captions away from their words.
+		const withVoice = placed.some((item) => item.withVoice);
+		const isTaken = ({ start }: Placed) => placed.some((other) => !other.withVoice && other.start <= start && start < other.start + other.length);
+		if (withVoice) placed = placed.filter((item) => !item.withVoice || !isTaken(item)).sort((a, b) => a.start - b.start);
+		// What lay on the end that a clip lost goes to its new end, one before the other, and gets shorter when the room behind
+		// what was there is too small. Without any room all get shorter. One sound alone can go on below the next clip.
 		for (const { start, length } of row) {
 			const items = placed.filter(({ on }) => on?.start === start);
-			const total = () => items.reduce((sum, item) => sum + item.length, 0);
-			if (items.length < 2 || total() <= length) continue;
+			const lost = items.filter(({ on }) => on?.cutOff);
+			if (!lost.length || (items.length < 2 && isRetimableElement(lost[0].element))) continue;
+			const sum = (list: Placed[]) => list.reduce((all, item) => all + item.length, 0);
+			const before = placed[placed.indexOf(lost[0]) - 1];
+			const space = start + length - Math.max(start, before ? before.start + before.length : 0);
+			if (space >= Math.min(sum(lost), lost.length * MIN_ROOM_TICKS)) {
+				const part = Math.min(1, space / sum(lost));
+				for (const item of lost) item.length = Math.max(1, Math.floor(item.length * part));
+				continue;
+			}
+			const total = () => sum(items);
+			if (items.length > 1 && total() <= length) continue;
 			for (const item of items) item.length = Math.min(item.length, item.on?.cutOff ? length : start + length - item.start);
 			const part = Math.min(1, length / total());
 			for (const item of items) item.length = Math.max(1, Math.floor(item.length * part));
@@ -238,7 +262,7 @@ export function moveWithMainTrack({
 			const { startTime } = item.element;
 			const end = endOf(item.element);
 			const following = placed[index + 1];
-			if ((newOrder || following?.on) && following?.start > item.start) item.length = Math.min(item.length, following.start - item.start);
+			if ((newOrder || following?.on || item.gives) && following?.start > item.start) item.length = Math.min(item.length, following.start - item.start);
 			if (newOrder) item.start = Math.max(last.newEnd, endsWithRow(item) ? Math.min(item.start, newEnd - item.length) : item.start);
 			else item.start = Math.max(item.start, startTime + last.by - Math.max(0, startTime - last.end), 0);
 			last = { end, by: item.start + item.length - end, newEnd: item.start + item.length };
@@ -256,7 +280,7 @@ export function moveWithMainTrack({
 		}
 		const moved = new Map(placed.map((item) => [item.element.id, withTimes(item)]));
 		if (track.elements.every((element) => moved.get(element.id) === element)) return track;
-		return { ...track, elements: newOrder ? placed.map(({ element }) => moved.get(element.id)) : track.elements.flatMap((element) => moved.get(element.id) ?? []) };
+		return { ...track, elements: newOrder || withVoice ? placed.map(({ element }) => moved.get(element.id)) : track.elements.flatMap((element) => moved.get(element.id) ?? []) };
 	};
 	const audio = tracks.audio.map((track) => move(track));
 	const sounds = new Map(

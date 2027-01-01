@@ -586,3 +586,48 @@ test("the captions of a voice over photos or silent films stay with the voice", 
 	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } })) } });
 	expectEdit({ edit: () => deleteClip(0), row: [[0, 4], [4, 5]], after: { one: [0, 2], two: [2.5, 2], three: [7, 2], voice: [0, 9] } });
 });
+
+test("trim at the end: what was on the clip stays where it was when there is room behind it, and the next clip keeps its things", async () => {
+	await pickFilms({ lengths: [6, 5] });
+	const edit = ({ tracks, to, after }: { tracks: Parameters<typeof putBeside>[0]["tracks"]; to: number; after: Record<string, number[]> }) => {
+		putBeside({ tracks });
+		trim(0, "end", to);
+		expect(places()).toEqual(after);
+		EditorCore.getInstance().command.undo();
+	};
+	edit({ tracks: { text: [["hello", 0.5, 1.5], ["bye", 3.5, 2]] }, to: 3, after: { hello: [0.5, 1.5], bye: [2, 1] } });
+	edit({ tracks: { text: [["hello", 1.5, 0.5], ["bye", 4, 1]] }, to: 3, after: { hello: [1.5, 0.5], bye: [2, 1] } });
+	edit({ tracks: { text: [["long", 3, 3], ["next", 6.2, 2]] }, to: 1.5, after: { long: [0, 1.5], next: [1.7, 2] } });
+	edit({ tracks: { audio: [["sound", 1, 5], ["next", 6.5, 3]] }, to: 2, after: { sound: [1, 1.5], next: [2.5, 3] } });
+});
+
+test("a caption on a photo goes with the voice, not with the music or a short sound, and stays as long as it was", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 4, 4] });
+	putBeside({ tracks: { caption: [["one", 1.5, 2], ["two", 4.5, 3]], audio: [["music", 0, 12]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const [music] = tracks.audio;
+	const sound = (name: string, start: number, length: number) => ({
+		...music,
+		id: name,
+		elements: [{ ...music.elements[0], id: name, name, startTime: mediaTimeFromSeconds({ seconds: start }), duration: mediaTimeFromSeconds({ seconds: length }) }],
+	});
+	const silent = tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } }));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("beep", 4.2, 1)] });
+	deleteClip(2);
+	expect(places()).toEqual({ one: [1.5, 2], two: [4.5, 3], music: [0, 8], beep: [4.2, 1] });
+	editor.command.undo();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("voice", 1, 10)] });
+	deleteClip(0);
+	expect(places()).toEqual({ one: [0.5, 2], two: [3.5, 3], music: [0, 8], voice: [0, 8] });
+});
+
+test("a caption of the music on a deleted photo does not push the captions of the later films away from their words", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 3, 4] });
+	putBeside({ tracks: { caption: [["photo", 4.5, 2], ["film", 7, 2], ["film 2", 9, 2]], audio: [["music", 0, 11]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const row = tracks.main.elements.map((e, clip) => (clip === 1 ? { ...e, params: { ...e.params, muted: true } } : e));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: row } });
+	expectEdit({ edit: () => deleteClip(1), row: [[0, 4], [4, 4]], after: { film: [4, 2], "film 2": [6, 2], music: [0, 8] } });
+});
