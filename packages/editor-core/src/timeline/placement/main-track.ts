@@ -164,8 +164,11 @@ export function moveWithMainTrack({
 		return start + moved + (time - clip.startTime - onClip);
 	};
 	/** What covers a clip also covers it when the clip gets longer. Captions, sounds and films stay as long as they are. */
-	const covers = ({ element, clip }: { element: TimelineElement; clip: RowClip }) =>
-		element.type !== "caption" && !isRetimableElement(element) && element.startTime <= clip.startTime + halfFrame && endOf(element) >= endOf(clip) - halfFrame;
+	const covers = ({ element, clip }: { element: TimelineElement; clip: RowClip }) => {
+		// Two texts on a clip of one frame: each is half a frame long, so none of them covers it.
+		const slack = cut ? Math.min(halfFrame, clip.duration / 4) : halfFrame;
+		return element.type !== "caption" && !isRetimableElement(element) && element.startTime <= clip.startTime + slack && endOf(element) >= endOf(clip) - slack;
+	};
 	/** Where a text ends that goes from `first` to `last`. */
 	const endFrom = ({ element, first, last }: { element: TimelineElement; first: Clip; last: Clip }) => {
 		const end = endOf(element);

@@ -633,6 +633,17 @@ test("trim at the start: the only caption of a film loses the words that went aw
 	expect(places()).toEqual({ word: [3, 1], behind: [7, 1], voice: [0, 9] });
 });
 
+test("the shortest clip gets its beginning back: of two texts on it, none grows over the next clip", async () => {
+	await pickFilms({ lengths: [6, 5] });
+	trim(0, "start", 2);
+	putBeside({ tracks: { text: [["one", 1, 1], ["two", 3, 1], ["next", 4.5, 1]] } });
+	// One frame is left, and both texts are on it.
+	trim(0, "end", 0);
+	trim(0, "start", -1);
+	expect(mainRow()).toEqual([[0, 31 / 30], [31 / 30, 5]]);
+	expect(places()).toEqual({ one: [1, 0.017], two: [1.017, 0.017], next: [1.533, 1] });
+});
+
 test("trim at the start: the captions of a voice beside a silent film lose what the voice loses", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6, 5] });
