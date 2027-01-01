@@ -100,8 +100,8 @@ interface Placed {
 	on?: { start: number; length: number; cutOff: boolean };
 	/** Its clip got shorter or went away, so it ends before the next one in its track, which stays on its own clip. */
 	gives?: boolean;
-	/** A caption that goes with a voice beside the row and not with its clip. */
-	withVoice?: boolean;
+	/** A caption that goes with a voice beside the row and not with its clip: the new end of this voice. */
+	withVoice?: number;
 }
 
 /** Less than this is too short to see or hear, so then all on the clip get shorter. */
@@ -208,7 +208,7 @@ export function moveWithMainTrack({
 				const isCut = cut && cut.head > 0 && (lost > 0 || startTime > cut.clip.startTime - halfFrame);
 				const start = isCut ? Math.max(said, cut.start) : said;
 				const length = Math.min(said + duration, endOf(moved) + Math.max(0, end - endOf(sound))) - start;
-				return length > 0 ? { element, start, length, front: start - said, gives: true, withVoice: true } : null;
+				return length > 0 ? { element, start, length, front: start - said, gives: true, withVoice: endOf(moved) } : null;
 			}
 		}
 		const endClip = clipAt(end) ?? first;
@@ -232,10 +232,12 @@ export function moveWithMainTrack({
 		const gives = (first.speed === null && first.length < first.clip.duration) || (isOverCut && cut.head > 0);
 		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration - lost, front: lost, on, gives };
 		const change = endFrom({ element, first, last }) - start - duration;
-		const mayGrow = !newOrder && (isOverCut || !(sameLength(first) && sameLength(last)));
+		// On a silent clip the words come from a voice beside the row, and that does not move with the picture.
+		const isVoiceOver = isCaption && isOverCut && isSilent(cut.clip);
+		const mayGrow = !newOrder && !isVoiceOver && (isOverCut || !(sameLength(first) && sameLength(last)));
 		const length = duration + (mayGrow ? change : Math.min(0, change));
 		if (length <= 0) return null;
-		const wordTime = isCaption && isOverCut ? (time: number) => (time < cut.clip.startTime ? time : timeOn(clipAt(time) ?? cut, { time })) : undefined;
+		const wordTime = isCaption && isOverCut && !isVoiceOver ? (time: number) => (time < cut.clip.startTime ? time : timeOn(clipAt(time) ?? cut, { time })) : undefined;
 		const words = cutOff ? endOf(first.clip) - startTime : front;
 		return { element, start, length, front: isCaption ? words : lost, wordTime, scaled: first.speed !== null || last.speed !== null, on, gives };
 	};
@@ -292,7 +294,7 @@ export function moveWithMainTrack({
 		for (const item of [...placed].reverse()) {
 			if (!newEnd || (newEnd === oldEnd && !newOrder)) break;
 			// A voice that goes on behind the film keeps its captions.
-			if (!endsWithRow(item) || (cut && item.withVoice)) continue;
+			if (!endsWithRow(item) || (cut && item.withVoice && item.withVoice > newEnd + halfFrame)) continue;
 			const limit = until + (until === newEnd ? Math.max(0, endOf(item.element) - oldEnd) : 0);
 			if (item.start + item.length > limit) {
 				if (limit - item.start < 2 * halfFrame) item.start = Math.max(0, limit - item.length);

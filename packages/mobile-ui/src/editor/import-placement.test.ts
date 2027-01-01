@@ -625,6 +625,17 @@ test("trim at the start: the captions of a voice beside a silent film lose what 
 	expect(beginnings()).toEqual({ half: 1, voice: 2 });
 });
 
+test("a silent clip gets its beginning back: a caption over the cut does not grow over the captions of the voice", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 6] });
+	trim(1, "start", 6);
+	putBeside({ tracks: { caption: [["talk", 3, 1.5], ["voice 1", 5, 1]], audio: [["voice", 0, 8]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e, clip) => (clip ? { ...e, params: { ...e.params, muted: true } } : e)) } });
+	trim(1, "start", 2);
+	expect(places()).toEqual({ talk: [3, 1.5], "voice 1": [5, 1], voice: [0, 8] });
+});
+
 test("trim at the start: the zoom of the clip and of a text stays on the same picture, also behind its last keyframe", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6] });
