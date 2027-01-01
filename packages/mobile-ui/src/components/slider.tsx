@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { Slider as SliderPrimitive } from "radix-ui";
 import { cn } from "../lib/cn";
 
@@ -6,6 +7,8 @@ interface CcSliderProps {
 	min?: number;
 	max?: number;
 	step?: number;
+	/** A finger that is one step away from this value gets the value itself. The arrow keys reach each step. */
+	catchAt?: number;
 	onChange: (value: number) => void;
 	/** The finger left the slider. */
 	onCommit?: () => void;
@@ -29,12 +32,15 @@ export function CcSlider({
 	min = 0,
 	max = 100,
 	step = 1,
+	catchAt,
 	onChange,
 	onCommit,
 	className,
 	disabled,
 	...rest
 }: CcSliderProps) {
+	const byFinger = useRef(false);
+	const caught = (v: number) => catchAt !== undefined && byFinger.current && Math.abs(v - catchAt) < step * 1.5;
 	return (
 		<SliderPrimitive.Root
 			className={cn("cc-slider", className)}
@@ -43,7 +49,13 @@ export function CcSlider({
 			max={max}
 			step={step}
 			disabled={disabled}
-			onValueChange={([v]) => onChange(v)}
+			onPointerDownCapture={() => {
+				byFinger.current = true;
+			}}
+			onKeyDownCapture={() => {
+				byFinger.current = false;
+			}}
+			onValueChange={([v]) => onChange(catchAt !== undefined && caught(v) ? catchAt : v)}
 			onValueCommit={onCommit}
 			{...rest}
 		>
