@@ -746,7 +746,14 @@ export class TimelineManager {
 	}
 
 	isPreviewActive(): boolean {
-		return this.previewOverlay.size > 0;
+		return this.previewTracks !== null;
+	}
+
+	/** Shows these tracks in the preview until `discardPreview` or the next edit. */
+	previewScene({ tracks }: { tracks: SceneTracks }): void {
+		this.previewOverlay.clear();
+		this.previewTracks = tracks;
+		this.notify();
 	}
 
 	previewElements({
@@ -806,7 +813,7 @@ export class TimelineManager {
 	}
 
 	discardPreview(): void {
-		if (this.previewOverlay.size === 0) return;
+		if (!this.previewTracks) return;
 		this.previewOverlay.clear();
 		this.previewTracks = null;
 		this.notify();

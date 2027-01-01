@@ -591,9 +591,40 @@ test("trim at the start: each thing stays on the same picture, a cut sound goes 
 	expect(editor.scenes.getActiveScene().tracks).toBe(before);
 	expectEdit({ edit: () => trim(0, "start", 2), row: [[0, 4], [4, 5]], after: onSamePicture });
 	expect(beginnings()).toEqual({ half: 1, layer: 1, sound: 1 });
-	// A second drag pulls the beginning out again: what is left stays on its picture.
-	trim(0, "start", -2);
-	expect(places()).toMatchObject({ "starts before": [2, 1], after: [4, 1], "over the end": [5, 2], next: [7.5, 1], half: [2, 1], sound: [2, 2], "next sound": [6, 2] });
+});
+
+// Up to 1.0.25 only Undo brought back what the first drag cut away.
+test.each(["start", "end"] as const)("a second drag of the same edge brings back what the first one cut away: %s", async (edge) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6, 5] });
+	putBeside({ tracks: onFirst });
+	const scene = () => editor.scenes.getActiveScene().tracks;
+	const before = scene();
+	const pull = (seconds: number) => trim(0, edge, edge === "start" ? 6 - seconds : seconds);
+	const to = (seconds: number) => trim(0, edge, edge === "start" ? scene().main.elements[0].duration / SECOND - seconds : seconds);
+	pull(4);
+	const one = scene();
+	// Two drags give the same as one, and the preview shows it while the finger is down.
+	to(1);
+	expect(scene()).not.toEqual(one);
+	scrubElementTrim({ editor, ...clipRef(0), edge, boundarySec: edge === "start" ? -3 : 4 });
+	expect(editor.timeline.getPreviewTracks()).toEqual(one);
+	to(4);
+	expect(scene()).toEqual(one);
+	to(6);
+	expect(scene()).toEqual(before);
+	// Each drag has its own Undo, and the next drag after an Undo still knows what was there.
+	editor.command.undo();
+	expect(scene()).toEqual(one);
+	editor.command.undo();
+	to(6);
+	expect(scene()).toEqual(before);
+	// After another edit a trim starts from what is there now: the deleted text does not come back.
+	to(4);
+	const text = scene().overlay.flatMap((track) => (track.type === "text" ? track.elements.map((element) => ({ trackId: track.id, elementId: element.id })) : []));
+	deleteSelected({ editor, refs: text });
+	to(6);
+	expect(scene().overlay.flatMap((track) => (track.type === "text" ? track.elements : []))).toEqual([]);
 });
 
 test.each([
@@ -672,7 +703,7 @@ test("trim at the start: the only caption of a film loses the words that went aw
 	trim(0, "start", 2);
 	expect(captions()).toEqual([["talk", 0, 4, 2]]);
 	trim(0, "start", -2);
-	expect(captions()).toEqual([["talk", 2, 4, 2]]);
+	expect(captions()).toEqual([["talk", 0, 6, 0]]);
 
 	// The voice starts on the first clip and goes on behind the film.
 	putBeside({ tracks: { caption: [["word", 3, 1], ["behind", 7, 1]], audio: [["voice", 0, 9]] } });
@@ -734,7 +765,7 @@ test("trim at the start: the zoom of the clip and of a text stays on the same pi
 	trim(0, "start", 1);
 	expect(keys()).toEqual([[[0, 3]], [[0, 2], [1, 3]]]);
 	trim(0, "start", -1);
-	expect(keys()).toEqual([[[1, 3]], [[0, 2], [1, 3]]]);
+	expect(keys()).toEqual([[[0, 2], [1, 3]], [[0, 1], [2, 3]]]);
 });
 
 test("a clip that ends before its first zoom keyframe keeps the zoom: split, trim at the end", async () => {

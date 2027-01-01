@@ -249,7 +249,11 @@ export function commitElementTrim({
 	if (!result?.patch) return;
 	if (result.after) {
 		const before = editor.scenes.getActiveScene().tracks;
-		editor.command.execute({ command: new TracksSnapshotCommand({ before, after: result.after }) });
+		// Without its empty tracks: the editor takes them away after each edit, and then it is no longer this scene.
+		const hasElements = ({ elements }: { elements: unknown[] }) => elements.length > 0;
+		const after = { ...result.after, overlay: result.after.overlay.filter(hasElements), audio: result.after.audio.filter(hasElements) };
+		trimStarts.set(after, { elementId, edge, from: result.from });
+		editor.command.execute({ command: new TracksSnapshotCommand({ before, after }) });
 		return;
 	}
 	editor.command.execute({
@@ -260,7 +264,7 @@ export function commitElementTrim({
 /**
  * Live trim scrub (round 27, founder: "the preview area should reflect
  * the frame that I'm trimming to"): every trim-preview tick pushes the
- * SAME patches the commit would make into the engine's preview overlay
+ * SAME result the commit would make into the engine's preview
  * (so the renderer composes the post-trim timeline — including the
  * main-track ripple, so nothing overlaps) and seeks to just inside the
  * dragged edge. The timeline STRIP keeps its own local preview; only the
@@ -282,7 +286,7 @@ export function scrubElementTrim({
 	const result = computeTrimPatches({ editor, trackId, elementId, edge, boundarySec });
 	if (!result) return;
 	if (result.after) {
-		editor.timeline.previewElements({ updates: previewUpdates({ before: editor.scenes.getActiveScene().tracks, after: result.after }) });
+		editor.timeline.previewScene({ tracks: result.after });
 	} else if (result.patch) {
 		editor.timeline.previewElements({ updates: [{ trackId, elementId, updates: result.patch }] });
 	} else {
@@ -291,19 +295,12 @@ export function scrubElementTrim({
 	seekToSeconds({ editor, seconds: result.seekSec });
 }
 
-/** The preview of `after`: the new times of each element. What is gone does not show. */
-function previewUpdates({ before, after }: { before: SceneTracks; after: SceneTracks }) {
-	const all = ({ main, overlay, audio }: SceneTracks): { id: string; elements: TimelineElement[] }[] => [main, ...overlay, ...audio];
-	const next = new Map(all(after).flatMap(({ elements }) => elements.map((element) => [element.id, element] as const)));
-	return all(before).flatMap(({ id: trackId, elements }) =>
-		elements.map((element) => {
-			const shown = next.get(element.id);
-			const { startTime, duration, trimStart, trimEnd, animations } = shown ?? element;
-			const hidden = !shown || ("hidden" in element && element.hidden);
-			return { trackId, elementId: element.id, updates: { startTime, duration, trimStart, trimEnd, animations, ...(shown?.type === "caption" ? { words: shown.words } : {}), ...(element.type === "audio" ? {} : { hidden }) } };
-		}),
-	);
-}
+/**
+ * For the scene after a trim of a clip of the main track: the scene before the first trim of this edge. When the next drag
+ * moves the same edge and nothing else changed (it is the same scene), the trim starts from there. So what went away or got
+ * shorter in the first drag comes back with its picture in the second one.
+ */
+const trimStarts = new WeakMap<SceneTracks, { elementId: string; edge: "start" | "end"; from: SceneTracks }>();
 
 function computeTrimPatches({
 	editor,
@@ -322,6 +319,8 @@ function computeTrimPatches({
 	patch: Partial<TimelineElement> | null;
 	/** A clip of the main track: the whole scene after the trim. */
 	after?: SceneTracks;
+	/** The scene from which the trim starts (see `trimStarts`). */
+	from: SceneTracks;
 	/** Where the preview should sit to show the frame under the dragged
 	 *  edge: one frame inside the (post-trim) clip. */
 	seekSec: number;
@@ -333,6 +332,8 @@ function computeTrimPatches({
 	if (!track || !element) return null;
 
 	const isMainTrack = tracks.main.id === trackId;
+	const earlier = trimStarts.get(tracks);
+	const from = earlier?.elementId === elementId && earlier.edge === edge ? earlier.from : tracks;
 	const side = edge === "start" ? ("left" as const) : ("right" as const);
 	const originalEnd = addMediaTime({ a: element.startTime, b: element.duration });
 	const boundary = mediaTimeFromSeconds({ seconds: boundarySec });
@@ -402,6 +403,7 @@ function computeTrimPatches({
 		const endSec = mediaTimeToSeconds({ time: originalEnd });
 		return {
 			patch: null,
+			from,
 			seekSec:
 				side === "right" ? Math.max(startSec, endSec - frameSec) : startSec,
 		};
@@ -409,16 +411,18 @@ function computeTrimPatches({
 
 	const isMainStart = isMainTrack && side === "left";
 	const patched: Partial<TimelineElement> = isMainTrack ? { ...updates[0].patch, startTime: element.startTime } : updates[0].patch;
-	if (isMainStart && element.animations) {
-		patched.animations = splitAnimationsAtTime({ animations: element.animations, splitTime: applied, shouldIncludeSplitBoundary: applied > 0 }).rightAnimations;
+	const whole = from.main.elements.find((clip) => clip.id === elementId);
+	if (isMainStart && whole?.animations) {
+		const splitTime = subMediaTime({ a: whole.duration, b: patched.duration ?? element.duration });
+		patched.animations = splitTime === 0 ? whole.animations : splitAnimationsAtTime({ animations: whole.animations, splitTime, shouldIncludeSplitBoundary: splitTime > 0 }).rightAnimations;
 	}
 	const after = isMainTrack
 		? moveWithMainTrack({
-				tracks,
+				tracks: from,
 				main: rebutted({
-					...tracks.main,
-					elements: tracks.main.elements.map((clip) => (clip.id === elementId ? applyElementUpdate({ element: clip, patch: patched, context: { tracks, trackId } }) : clip)),
-				} as typeof tracks.main),
+					...from.main,
+					elements: from.main.elements.map((clip) => (clip.id === elementId ? applyElementUpdate({ element: clip, patch: patched, context: { tracks: from, trackId } }) : clip)),
+				} as typeof from.main),
 				fps,
 				trimmedStart: isMainStart ? elementId : undefined,
 			})
@@ -435,7 +439,7 @@ function computeTrimPatches({
 			? Math.max(newStartSec, newEndSec - frameSec)
 			: newStartSec;
 
-	return { patch: patched, after, seekSec };
+	return { patch: patched, after, from, seekSec };
 }
 
 /**
