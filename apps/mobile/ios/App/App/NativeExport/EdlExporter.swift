@@ -97,7 +97,7 @@ final class ExportWatch: @unchecked Sendable {
 			// It counts ticks, not time: while iOS holds the app in the background nothing runs, and that is not a stall.
 			timer.setEventHandler {
 				if handle.isCancelled { watch.end(.failure(EdlExportError.cancelled)) }
-				if watch.ticksWithoutSample() >= Int(patience / tick) { watch.end(.failure(EdlExportError.stalled(patience))) }
+				if Double(watch.ticksWithoutSample()) * tick >= patience { watch.end(.failure(EdlExportError.stalled(patience))) }
 			}
 			timer.resume()
 			Task.detached {
@@ -152,8 +152,9 @@ private final class ForwardProgress: @unchecked Sendable {
 }
 
 public enum EdlExporter {
-	/// How many seconds without a picture or a sound end the first and the second try.
-	nonisolated(unsafe) static var patience = [10.0, 20.0]
+	/// How many seconds without a picture or a sound end a try. The last try has no limit: a wait can also be a slow phone and
+	/// not a stop (the first picture from late in a film with one key frame: 28 s), and a slow export must not become an error.
+	nonisolated(unsafe) static var patience = [30.0, .infinity]
 	/// For `verify-export-pipeline`: runs before each picture is read (the number of the try, the number of the picture).
 	nonisolated(unsafe) static var beforePicture: ((Int, Int) -> Void)?
 	/// For `verify-export-pipeline`: runs before a try that ended is cleaned up.
