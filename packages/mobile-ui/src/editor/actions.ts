@@ -33,7 +33,6 @@ import {
 	calculateTotalDuration,
 	isVisualElement,
 	computeGroupResize,
-	applyElementUpdate,
 	moveWithMainTrack,
 	type GroupResizeMember,
 } from "@kneecap/editor-core/timeline";
@@ -91,6 +90,7 @@ import {
 	applyDeadSpaceCutToTracks,
 	planDeadSpaceCut,
 } from "@kneecap/editor-core/timeline/dead-space-cut";
+import { applyElementUpdate } from "@kneecap/editor-core/timeline/update-pipeline";
 import { getSourceSpanAtClipTime } from "@kneecap/editor-core/retime";
 
 /**

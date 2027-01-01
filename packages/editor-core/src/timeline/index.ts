@@ -13,7 +13,6 @@ export * from "./pixel-utils";
 export * from "./transitions";
 export * from "./group-resize";
 export { moveWithMainTrack } from "./placement/main-track";
-export { applyElementUpdate } from "./update-pipeline";
 
 export function calculateTotalDuration({
 	tracks,
