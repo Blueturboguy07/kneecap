@@ -615,6 +615,24 @@ test("trim at the start: each word of a caption over the cut stays with its clip
 	expect(spoken.map((word) => [word.text, word.startTime / SECOND, word.endTime / SECOND])).toEqual([["before", 0, 1], ["half", 1, 1.5], ["after", 1.5, 2]]);
 });
 
+test("trim at the start: the only caption of a film loses the words that went away, and a caption of a voice behind the film stays in time", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6] });
+	putBeside({ tracks: { caption: [["talk", 0, 6]] } });
+	const captions = () => editor.scenes.getActiveScene().tracks.overlay.flatMap((track): TimelineElement[] => track.elements).map(({ name, startTime, duration, trimStart }) => [name, startTime / SECOND, duration / SECOND, trimStart / SECOND]);
+	trim(0, "start", 2);
+	expect(captions()).toEqual([["talk", 0, 4, 2]]);
+	trim(0, "start", -2);
+	expect(captions()).toEqual([["talk", 2, 4, 2]]);
+
+	// The voice starts on the first clip and goes on behind the film.
+	putBeside({ tracks: { caption: [["word", 3, 1], ["behind", 7, 1]], audio: [["voice", 0, 9]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } })) } });
+	trim(0, "start", 1);
+	expect(places()).toEqual({ word: [3, 1], behind: [7, 1], voice: [0, 9] });
+});
+
 test("trim at the start: the captions of a voice beside a silent film lose what the voice loses", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6, 5] });

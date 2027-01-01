@@ -187,13 +187,14 @@ export function moveWithMainTrack({
 		const end = endOf(element);
 		const first = clipAt(startTime);
 		if (!first) return { element, start: startTime, length: duration };
-		if (!added) {
+		const isCaption = element.type === "caption";
+		// At a trim of the beginning a caption stays with its words, also when it is the only one or lies behind the film.
+		if (!added && !(cut && isCaption)) {
 			if (startTime <= halfFrame && Math.abs(end - oldEnd) <= COVER_SLACK_TICKS) {
 				return { element, start: startTime, length: newEnd ? duration + newEnd - oldEnd : duration };
 			}
 			if (startTime >= oldEnd - halfFrame) return { element, start: startTime + newEnd - oldEnd, length: duration };
 		}
-		const isCaption = element.type === "caption";
 		if (isCaption && isSilent(first.clip)) {
 			// The words come from a voice beside the row, so the caption goes with the voice: not with a short sound below its first
 			// word, and not with the music, which is longer than the voice.
@@ -220,7 +221,7 @@ export function moveWithMainTrack({
 		if (last === first && first.head > 0 && end <= first.clip.startTime + first.head + halfFrame) return null;
 
 		// Music that goes on behind the film lies over the whole film too.
-		const isLonger = startTime <= halfFrame && end > oldEnd;
+		const isLonger = !isCaption && startTime <= halfFrame && end > oldEnd;
 		const head = isLonger || (first.head < 0 && covers({ element, clip: first.clip })) ? 0 : first.head;
 		const front = Math.max(0, head - (startTime - first.clip.startTime));
 		const lost = head > 0 ? front : 0;
