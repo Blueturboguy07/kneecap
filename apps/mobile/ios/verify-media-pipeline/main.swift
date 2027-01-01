@@ -35,7 +35,7 @@ guard FileManager.default.fileExists(atPath: fixtureURL.path) else {
 	fail("fixture not found at \(fixtureURL.path)")
 }
 
-let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-verify-\(UUID().uuidString)")
+let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("verify-kneecap-\(UUID().uuidString)")
 try! FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: workDir) }
 
@@ -114,6 +114,46 @@ Task {
 		let backupFlag = try? custodyURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
 		check(backupFlag == true, "isExcludedFromBackupKey == true after excludeFromBackup (got \(String(describing: backupFlag)))")
 		try? FileManager.default.removeItem(at: custodyURL)
+
+		print("== 5. The start of the app removes the files of stopped exports, and only these ==")
+		let tries = ["\(UUID().uuidString)-\(UUID().uuidString.lowercased()).mp4", "\(UUID().uuidString)-\(UUID().uuidString).mp4.sb-1a2b"]
+		let exports = try MediaSandbox.exportsDirectory(), temporary = FileManager.default.temporaryDirectory
+		let left = tries.map { exports.appendingPathComponent($0) }
+			+ ["kneecap-sound-\(UUID().uuidString).mov", "kneecap-black-filler-123-1x30.mp4"].map { temporary.appendingPathComponent($0) }
+		let asset = UUID().uuidString, thumbnails = try MediaSandbox.thumbnailDirectory(assetId: asset)
+		let kept = [
+			exports.appendingPathComponent("\(UUID().uuidString.lowercased()).mp4"), exports.appendingPathComponent("\(UUID().uuidString).mp4"),
+			try MediaSandbox.mediaDirectory().appendingPathComponent("\(asset).MOV"), try MediaSandbox.proxyURL(assetId: asset),
+			thumbnails.appendingPathComponent("0.jpg"), temporary.appendingPathComponent("\(UUID().uuidString)-other.mov"),
+		]
+		for url in left + kept { try Data(count: 1000).write(to: url) }
+		let now = Date()
+		let late = exports.appendingPathComponent("\(UUID().uuidString)-\(UUID().uuidString).mp4")
+		try await Task.sleep(nanoseconds: 50_000_000)
+		try Data(count: 1000).write(to: late)
+		let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+		MediaSandbox.removeUnfinished(before: now)
+		check(!left.contains(where: exists), "the files of stopped exports are gone")
+		check((kept + [late]).allSatisfy(exists), "media, preview films, small pictures, finished films and an export of now stay")
+		for url in kept + [late] { try? FileManager.default.removeItem(at: url) }
+
+		print("== 6. A film that is cut off: the reason is the file, and no half preview film stays ==")
+		let whole = workDir.appendingPathComponent("whole.mp4"), cut = workDir.appendingPathComponent("cut.mp4"), half = workDir.appendingPathComponent("half.mp4")
+		guard let pass = AVAssetExportSession(asset: AVURLAsset(url: fixtureURL), presetName: AVAssetExportPresetPassthrough) else { fail("no export session") }
+		pass.outputURL = whole
+		pass.outputFileType = .mp4
+		pass.shouldOptimizeForNetworkUse = true // the list of the samples comes first
+		await pass.export()
+		let bytes = try Data(contentsOf: whole)
+		try bytes.prefix(bytes.count * 6 / 10).write(to: cut)
+		do {
+			_ = try await ProxyTranscoder.transcode(sourceURL: cut, outputURL: half, spec: ProxySpec(targetShortEdge: 270, shortGopInterval: 15))
+			fail("a film that is cut off must not convert")
+		} catch {
+			let fault = ImportFault.payload(error)
+			check(fault["reason"] as? String == "format", "the reason is \"format\" (\(fault["error"] ?? ""))")
+		}
+		check(!FileManager.default.fileExists(atPath: half.path), "no half preview film stays")
 
 		print("\nALL CHECKS PASSED")
 		exitCode = 0

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { partOf } from "@/test-support/part-of";
 import { IndexedDBAdapter } from "../indexeddb-adapter";
 import { fakeIndexedDB, type FakeDisk } from "./fake-indexeddb";
 
 const real = globalThis.indexedDB;
 let disk: FakeDisk;
-beforeEach(() => { disk = new Map(); globalThis.indexedDB = fakeIndexedDB(disk) as unknown as IDBFactory; });
+beforeEach(() => { disk = new Map(); globalThis.indexedDB = partOf<IDBFactory>(fakeIndexedDB(disk)); });
 afterEach(() => { globalThis.indexedDB = real; });
 const projects = () => new IndexedDBAdapter<{ id: string; name: string }>({ dbName: "projects", storeName: "projects" });
 

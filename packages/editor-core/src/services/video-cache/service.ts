@@ -2,13 +2,14 @@ import {
 	Input,
 	ALL_FORMATS,
 	CanvasSink,
+	type InputVideoTrack,
 	type WrappedCanvas,
 } from "mediabunny";
 import { createPlayableSource } from "@/media/playable-source";
 import { toast } from "@/core/notifications";
 
+/** One reading place in a film: its decoder, the frame it shows and the next. */
 interface VideoSinkData {
-	input: Input;
 	sink: CanvasSink;
 	iterator: AsyncGenerator<WrappedCanvas, void, unknown> | null;
 	currentFrame: WrappedCanvas | null;
@@ -16,13 +17,40 @@ interface VideoSinkData {
 	lastTime: number;
 	prefetching: boolean;
 	prefetchPromise: Promise<void> | null;
+	/** The time of the last request. */
+	askedTime: number;
+	/** Goes up with each request: an older one that still waits gives way. */
+	generation: number;
+	/** The requests run one after the other. */
+	chain: Promise<unknown>;
 }
 
+interface OpenVideo {
+	input: Input;
+	track: InputVideoTrack;
+	/** One for each time of the film that one picture shows, at least one. */
+	places: VideoSinkData[];
+}
+
+/**
+ * What one picture of the preview has asked for, by media id. One film can be
+ * in a picture two times: in the row and as a layer, or as two parts with a
+ * fade between them. Each time of the film then needs its own reading place.
+ * With one place the later request won, and the row showed the time of the
+ * layer.
+ */
+export type PictureRequests = Map<
+	string,
+	Array<{
+		place: VideoSinkData;
+		time: number;
+		frame: Promise<WrappedCanvas | null>;
+	}>
+>;
+
 export class VideoCache {
-	private sinks = new Map<string, VideoSinkData>();
+	private videos = new Map<string, OpenVideo>();
 	private initPromises = new Map<string, Promise<void>>();
-	private frameChain = new Map<string, Promise<unknown>>();
-	private seekGenerations = new Map<string, number>();
 	/** mediaId → error message. A sink that failed to open stays failed
 	 *  until the media is cleared: without this, the render loop re-parses
 	 *  the same broken source on EVERY advancing frame (the exact churn
@@ -35,11 +63,13 @@ export class VideoCache {
 		file,
 		url = null,
 		time,
+		requests,
 	}: {
 		mediaId: string;
 		file: File;
 		url?: string | null;
 		time: number;
+		requests: PictureRequests;
 	}): Promise<WrappedCanvas | null> {
 		if (this.failedSinks.has(mediaId)) return null;
 
@@ -52,23 +82,93 @@ export class VideoCache {
 			return null;
 		}
 
-		const sinkData = this.sinks.get(mediaId);
-		if (!sinkData) return null;
+		const video = this.videos.get(mediaId);
+		if (!video) return null;
 
-		const generation = (this.seekGenerations.get(mediaId) ?? 0) + 1;
-		this.seekGenerations.set(mediaId, generation);
+		const earlier = requests.get(mediaId) ?? [];
+		requests.set(mediaId, earlier);
+		// A clip and its own blurred background show the same frame.
+		const same = earlier.find((request) => request.time === time);
+		if (same) return same.frame;
 
-		const previous = this.frameChain.get(mediaId) ?? Promise.resolve();
-		const current = previous.then(() => {
-			if (this.seekGenerations.get(mediaId) !== generation) {
+		const place = this.choosePlace({
+			video,
+			taken: earlier.map((request) => request.place),
+			time,
+		});
+		const frame = this.requestFrame({ sinkData: place, time });
+		earlier.push({ place, time, frame });
+		return frame;
+	}
+
+	/** Closes the reading places that this picture did not use. One place of
+	 *  each film stays open. */
+	closeUnusedPlaces({ requests }: { requests: PictureRequests }): void {
+		for (const [mediaId, video] of this.videos) {
+			if (video.places.length < 2) continue;
+			const used = (requests.get(mediaId) ?? []).map(({ place }) => place);
+			const kept = video.places.filter((place) => used.includes(place));
+			if (kept.length === 0) kept.push(video.places[0]);
+			for (const place of video.places) {
+				if (!kept.includes(place)) void this.closePlace({ place });
+			}
+			video.places = kept;
+		}
+	}
+
+	/** The free place that is nearest to this time, else a new one. */
+	private choosePlace({
+		video,
+		taken,
+		time,
+	}: {
+		video: OpenVideo;
+		taken: VideoSinkData[];
+		time: number;
+	}): VideoSinkData {
+		const free = video.places.filter((place) => !taken.includes(place));
+		if (free.length > 0) {
+			return free.reduce((best, place) =>
+				Math.abs(place.askedTime - time) < Math.abs(best.askedTime - time)
+					? place
+					: best,
+			);
+		}
+		const place = openPlace({ track: video.track });
+		video.places.push(place);
+		return place;
+	}
+
+	/** Waits for the work that runs on this place, then closes its decoder. */
+	private async closePlace({ place }: { place: VideoSinkData }): Promise<void> {
+		try {
+			await place.chain;
+			await place.prefetchPromise;
+			await place.iterator?.return();
+		} catch (error) {
+			console.warn("Could not close a place in a film:", error);
+		}
+		place.iterator = null;
+	}
+
+	private requestFrame({
+		sinkData,
+		time,
+	}: {
+		sinkData: VideoSinkData;
+		time: number;
+	}): Promise<WrappedCanvas | null> {
+		sinkData.askedTime = time;
+		sinkData.generation += 1;
+		const { generation } = sinkData;
+
+		const current = sinkData.chain.then(() => {
+			if (sinkData.generation !== generation) {
 				return sinkData.currentFrame ?? null;
 			}
 			return this.resolveFrame({ sinkData, time });
 		});
-		this.frameChain.set(
-			mediaId,
-			current.catch(() => {}),
-		);
+		sinkData.chain = current.catch(() => {});
 		return current;
 	}
 
@@ -259,7 +359,7 @@ export class VideoCache {
 		file: File;
 		url: string | null;
 	}): Promise<void> {
-		if (this.sinks.has(mediaId)) return;
+		if (this.videos.has(mediaId)) return;
 
 		if (this.initPromises.has(mediaId)) {
 			await this.initPromises.get(mediaId);
@@ -300,20 +400,10 @@ export class VideoCache {
 				throw new Error("Video codec not supported for decoding");
 			}
 
-			const sink = new CanvasSink(videoTrack, {
-				poolSize: 3,
-				fit: "contain",
-			});
-
-			this.sinks.set(mediaId, {
+			this.videos.set(mediaId, {
 				input,
-				sink,
-				iterator: null,
-				currentFrame: null,
-				nextFrame: null,
-				lastTime: -1,
-				prefetching: false,
-				prefetchPromise: null,
+				track: videoTrack,
+				places: [openPlace({ track: videoTrack })],
 			});
 		} catch (error) {
 			input.dispose();
@@ -339,40 +429,53 @@ export class VideoCache {
 	}
 
 	clearVideo({ mediaId }: { mediaId: string }): void {
-		const sinkData = this.sinks.get(mediaId);
-		if (sinkData) {
-			if (sinkData.iterator) {
-				void sinkData.iterator.return();
+		const video = this.videos.get(mediaId);
+		if (video) {
+			for (const place of video.places) {
+				void place.iterator?.return();
 			}
 
-			sinkData.input.dispose();
-			this.sinks.delete(mediaId);
+			video.input.dispose();
+			this.videos.delete(mediaId);
 		}
 
 		this.initPromises.delete(mediaId);
-		this.frameChain.delete(mediaId);
-		this.seekGenerations.delete(mediaId);
 		this.failedSinks.delete(mediaId);
 	}
 
 	clearAll(): void {
-		for (const [mediaId] of this.sinks) {
+		for (const [mediaId] of this.videos) {
 			this.clearVideo({ mediaId });
 		}
-		// Failed sinks never enter this.sinks — sweep them separately.
+		// Failed sinks never enter this.videos — sweep them separately.
 		this.failedSinks.clear();
 	}
 
 	getStats() {
+		const places = Array.from(this.videos.values()).flatMap(
+			(video) => video.places,
+		);
 		return {
-			totalSinks: this.sinks.size,
-			activeSinks: Array.from(this.sinks.values()).filter((s) => s.iterator)
-				.length,
-			cachedFrames: Array.from(this.sinks.values()).filter(
-				(s) => s.currentFrame,
-			).length,
+			totalSinks: places.length,
+			activeSinks: places.filter((place) => place.iterator).length,
+			cachedFrames: places.filter((place) => place.currentFrame).length,
 		};
 	}
+}
+
+function openPlace({ track }: { track: InputVideoTrack }): VideoSinkData {
+	return {
+		sink: new CanvasSink(track, { poolSize: 3, fit: "contain" }),
+		iterator: null,
+		currentFrame: null,
+		nextFrame: null,
+		lastTime: -1,
+		prefetching: false,
+		prefetchPromise: null,
+		askedTime: Number.NEGATIVE_INFINITY,
+		generation: 0,
+		chain: Promise.resolve(),
+	};
 }
 
 export const videoCache = new VideoCache();

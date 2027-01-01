@@ -372,12 +372,17 @@ class StorageService {
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
 			this.getProjectMediaAdapters({ projectId });
 
-		const [file, metadata] = await Promise.all([
-			mediaAssetsAdapter.get(id),
-			mediaMetadataAdapter.get(id),
-		]);
-
-		if (!file || !metadata) return null;
+		const metadata = await mediaMetadataAdapter.get(id);
+		if (!metadata) return null;
+		// The stored file of an import on the phone is only an empty stand-in, so the import is still there without it.
+		const isOnPhone = Boolean(metadata.nativeRelativePath || metadata.url);
+		const stored = await mediaAssetsAdapter.get(id).catch((error) => {
+			if (!isOnPhone) throw error;
+			console.warn("The stand-in of a file on the phone cannot be read:", error);
+			return null;
+		});
+		const file = stored ?? (isOnPhone ? new File([], metadata.name) : null);
+		if (!file) return null;
 
 		// Native-custody asset: the stored file is the zero-byte stub and the
 		// playable bytes live on the native filesystem. Prefer re-anchoring
@@ -462,10 +467,13 @@ class StorageService {
 		};
 	}
 
+	/** `onUnreadable`: one file that cannot be read does not stop the others. Without it, this fails. */
 	async loadAllMediaAssets({
 		projectId,
+		onUnreadable,
 	}: {
 		projectId: string;
+		onUnreadable?: (error: unknown) => void;
 	}): Promise<MediaAsset[]> {
 		const { mediaMetadataAdapter } = this.getProjectMediaAdapters({
 			projectId,
@@ -475,9 +483,13 @@ class StorageService {
 		const mediaItems: MediaAsset[] = [];
 
 		for (const id of mediaIds) {
-			const item = await this.loadMediaAsset({ projectId, id });
-			if (item) {
-				mediaItems.push(item);
+			try {
+				const item = await this.loadMediaAsset({ projectId, id });
+				if (item) mediaItems.push(item);
+				else onUnreadable?.(new Error(`The file of media asset ${id} is not there`));
+			} catch (error) {
+				if (!onUnreadable) throw error;
+				onUnreadable(error);
 			}
 		}
 
@@ -516,21 +528,35 @@ class StorageService {
 
 	/** Every UUID (in capitals) in the stored projects and in the media lists, also of a project that the app does
 	 *  not show. The file of an import has a UUID as its name: `url`, the three relative paths and an old `name` hold
-	 *  it. It fails when one of them cannot be read. */
+	 *  it. It fails when one of them cannot be read, and when nothing names the file of a clip: it is not in the media
+	 *  lists, or its entry there has no file name. */
 	async uuidsInUse(): Promise<Set<string>> {
-		const projects = await this.projectsAdapter.getAll();
+		// A picture in a record names no file, and a search in its megabytes stops the screen.
+		const textOf = (record: object) =>
+			JSON.stringify(record, (_, value) => (typeof value === "string" && value.startsWith("data:") ? "" : value));
+		const uuidsOf = (text: string) => text.match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? [];
+		const projects = (await this.projectsAdapter.getAll()).map(textOf);
 		const prefix = `${this.config.mediaDb}-`;
 		const lists = new Set([
 			...(await indexedDB.databases()).flatMap(({ name }) => (name?.startsWith(prefix) ? [name] : [])),
 			...(await this.projectsAdapter.list()).map((id) => prefix + id),
 		]);
-		const records: unknown[] = [...projects];
+		const uuids = projects.flatMap(uuidsOf);
+		const listed = new Set<string>();
 		for (const dbName of lists) {
-			records.push(...(await new IndexedDBAdapter<MediaAssetData>({ dbName, storeName: "media-metadata" }).getAll()));
+			const media = await new IndexedDBAdapter<MediaAssetData>({ dbName, storeName: "media-metadata" }).getAll();
+			for (const { id, ...entry } of media) {
+				const named = uuidsOf(textOf(entry));
+				// A file of more than 0 bytes is in the store of the browser.
+				if (named.length === 0 && !entry.size) throw new Error(`The media ${id} names no file`);
+				uuids.push(...named);
+				listed.add(id);
+			}
 		}
-		const uuids = records.flatMap(
-			(record) => JSON.stringify(record).match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi) ?? [],
-		);
+		const lost = projects
+			.flatMap((text) => [...text.matchAll(/"mediaId":"([^"]+)"/g)])
+			.find(([, id]) => !listed.has(id));
+		if (lost) throw new Error(`The clip ${lost[1]} is not in the media lists`);
 		return new Set(uuids.map((uuid) => uuid.toUpperCase()));
 	}
 

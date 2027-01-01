@@ -410,6 +410,52 @@ class ExportGoldenFrameInstrumentedTest {
         }
     }
 
+    /** A wide red photo on a tall blue canvas: first full, then half clear. A title stays one second longer. */
+    @Test
+    fun the_background_colour_is_on_the_film() {
+        val fixture = buildFixtureEdl()
+        val second = ticksPerSecond
+        val file = File(context.cacheDir, "golden_wide.png")
+        file.outputStream().use { Bitmap.createBitmap(320, 160, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val photo = fixture.mainTrack()!!.clips.first().copy(kind = "image", durationTicks = second, sourceEndTicks = second)
+        val edl = fixture.copy(
+            meta = fixture.meta.copy(canvasWidth = 240, canvasHeight = 320, durationTicks = 3 * second, backgroundRgb = 0x0000FF),
+            output = fixture.output.copy(resolutionWidth = 240, resolutionHeight = 320),
+            assets = listOf(fixture.assets.first().copy(kind = EdlAssetKind.IMAGE, name = file.name, sourceUri = file.toURI().toString(), hasAudio = false)),
+            tracks = fixture.tracks.map { track ->
+                if (track.kind == EdlTrackKind.MAIN) track.copy(clips = listOf(photo, photo.copy(clipId = "clip-b", startTicks = second, opacity = 0.5)))
+                else track.copy(clips = track.clips.map { it.copy(durationTicks = 3 * second) })
+            },
+            transitions = emptyList(),
+            overlays = fixture.overlays.map { it.copy(durationTicks = 3 * second) },
+        )
+        val latch = CountDownLatch(1)
+        var terminal: Media3Exporter.Event? = null
+        Media3Exporter.start(context, edl, outputFile) { event ->
+            if (event is Media3Exporter.Event.Done || event is Media3Exporter.Event.Error) {
+                terminal = event
+                latch.countDown()
+            }
+        }
+        assertTrue("export did not end within 120 s", latch.await(120, TimeUnit.SECONDS))
+        assertTrue("expected the export to succeed, got: $terminal", terminal is Media3Exporter.Event.Done)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(outputFile.absolutePath)
+            fun colorAt(seconds: Double, y: Int): String {
+                val pixel = retriever.getFrameAtTime((seconds * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)!!.getPixel(20, y)
+                return listOf("red" to Color.red(pixel), "green" to Color.green(pixel), "blue" to Color.blue(pixel)).filter { it.second > 60 }.joinToString("+") { it.first }
+            }
+            assertEquals("above the photo", "blue", colorAt(0.5, 20))
+            assertEquals("the photo", "red", colorAt(0.5, 190))
+            assertEquals("the half clear photo", "red+blue", colorAt(1.5, 190))
+            assertEquals("above the half clear photo", "blue", colorAt(1.5, 20))
+            assertEquals("after the last photo", "blue", colorAt(2.5, 20))
+        } finally {
+            retriever.release()
+        }
+    }
+
     private fun assertFrameDecodesNonBlack(file: File, atUs: Long) {
         val retriever = MediaMetadataRetriever()
         try {

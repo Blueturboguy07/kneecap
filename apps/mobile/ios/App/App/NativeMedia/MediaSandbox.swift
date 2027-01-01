@@ -166,6 +166,27 @@ public enum MediaSandbox {
 		return reclaimed
 	}
 
+	/// Removes what an export or a caption job left when iOS ended the app in the middle of it: the small files in the
+	/// temporary folder ("kneecap-…") and the films of tries in the exports folder ("<id of the try>-<id of the export>.mp4").
+	/// For the start of the app, when none of them runs; a file from after `start` stays. It touches no file of a project and
+	/// no finished film ("<id of the export>.mp4").
+	@discardableResult
+	public static func removeUnfinished(before start: Date) -> Int64 {
+		let fm = FileManager.default
+		let isOfTry = { (name: String) in name.count > 37 && UUID(uuidString: String(name.prefix(36))) != nil && name.dropFirst(36).first == "-" }
+		var bytes: Int64 = 0
+		for (folder, isLeft) in [(fm.temporaryDirectory, { $0.hasPrefix("kneecap-") }), (try? exportsDirectory(), isOfTry)] as [(URL?, (String) -> Bool)] {
+			guard let folder, let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey, .fileSizeKey]) else { continue }
+			for file in files where isLeft(file.lastPathComponent) {
+				let values = try? file.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+				guard let made = values?.creationDate, made < start, (try? fm.removeItem(at: file)) != nil else { continue }
+				bytes += Int64(values?.fileSize ?? 0)
+			}
+		}
+		if bytes > 0 { print("[kneecap-storage] files of stopped exports removed: \(bytes / 1_048_576) MB") }
+		return bytes
+	}
+
 	/// Bytes currently held under the custody root, by bucket — for the
 	/// storage diagnostics logged before each export.
 	public static func usageReport() -> String {

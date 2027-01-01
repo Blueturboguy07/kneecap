@@ -1390,12 +1390,19 @@ async function ciPreview(ctx: CiContext, editor: EditorCore): Promise<void> {
 	await ciClearTimeline(editor);
 	ciLog(`B PREP timeline=${JSON.stringify(ciCounts(editor))}`);
 	await ciSettle(editor);
+	// 1.0.26: an empty video shows a line over the preview. It is on the picture "hint"; the picture "empty" is the preview without it.
+	const hint = document.querySelector<HTMLElement>(".cc-preview-stage__hint");
+	await ciShot(ctx, "hint");
+	if (hint) hint.style.visibility = "hidden";
 	await ciShot(ctx, "empty");
+	if (hint) hint.style.visibility = "";
 
 	const textVia = await ciAddText(editor);
 	const texts = ciCounts(editor).text ?? 0;
 	ciLog(`TEXT ${texts > 0 ? "PASS" : "FAIL"} via=${textVia} timeline=${JSON.stringify(ciCounts(editor))}`);
 	await ciSettle(editor);
+	const gone = !document.querySelector(".cc-preview-stage__hint");
+	ciLog(`HINT ${hint?.textContent?.startsWith("This video is empty.") && gone ? "PASS" : "FAIL"} empty=${JSON.stringify(hint?.textContent ?? null)} goneWithText=${gone}`);
 	await ciShot(ctx, "text");
 
 	const photo = await ciAddPhoto(ctx, editor);

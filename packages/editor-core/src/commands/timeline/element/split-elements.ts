@@ -3,7 +3,12 @@ import {
 	createElementSelectionResult,
 	type CommandResult,
 } from "@/commands/base-command";
-import type { SceneTracks, TimelineElement } from "@/timeline";
+import type {
+	SceneTracks,
+	TimelineElement,
+	TSceneTransition,
+} from "@/timeline";
+import { moveTransition } from "@/timeline/transitions";
 import { generateUUID } from "@/utils/id";
 import { EditorCore } from "@/core";
 import { isRetimableElement } from "@/timeline";
@@ -18,7 +23,11 @@ import {
 
 export class SplitElementsCommand extends Command {
 	private savedState: SceneTracks | null = null;
+	/** The fades before the split, when one of them went to the right part. */
+	private savedTransitions: TSceneTransition[] | null = null;
 	private rightSideElements: { trackId: string; elementId: string }[] = [];
+	/** A right part has the same id after each Redo: the next steps (a trim, a fade) name it. */
+	private readonly rightIds = new Map<string, string>();
 	private readonly elements: { trackId: string; elementId: string }[];
 	private readonly splitTime: MediaTime;
 	private readonly retainSide: "both" | "left" | "right";
@@ -42,10 +51,18 @@ export class SplitElementsCommand extends Command {
 		return this.rightSideElements;
 	}
 
+	private rightIdOf(elementId: string): string {
+		const id = this.rightIds.get(elementId) ?? generateUUID();
+		this.rightIds.set(elementId, id);
+		return id;
+	}
+
 	execute(): CommandResult | undefined {
 		const editor = EditorCore.getInstance();
 		this.savedState = editor.scenes.getActiveScene().tracks;
 		this.rightSideElements = [];
+		const savedTransitions = editor.scenes.getActiveTransitions();
+		let transitions = savedTransitions;
 
 		const splitTrack = <
 			TTrack extends { id: string; elements: TimelineElement[] },
@@ -140,7 +157,8 @@ export class SplitElementsCommand extends Command {
 						},
 					];
 				} else if (this.retainSide === "right") {
-					const newId = generateUUID();
+					const newId = this.rightIdOf(element.id);
+					transitions = moveTransition({ transitions, from: element.id, to: newId });
 					this.rightSideElements.push({
 						trackId: track.id,
 						elementId: newId,
@@ -158,7 +176,12 @@ export class SplitElementsCommand extends Command {
 						},
 					];
 				} else {
-					const secondElementId = generateUUID();
+					const secondElementId = this.rightIdOf(element.id);
+					transitions = moveTransition({
+						transitions,
+						from: element.id,
+						to: secondElementId,
+					});
 					this.rightSideElements.push({
 						trackId: track.id,
 						elementId: secondElementId,
@@ -198,6 +221,8 @@ export class SplitElementsCommand extends Command {
 		};
 
 		editor.timeline.updateTracks(updatedTracks);
+		this.savedTransitions = transitions === savedTransitions ? null : savedTransitions;
+		if (this.savedTransitions) editor.scenes.updateSceneTransitions({ transitions });
 
 		if (this.rightSideElements.length > 0) {
 			return createElementSelectionResult(this.rightSideElements);
@@ -209,6 +234,7 @@ export class SplitElementsCommand extends Command {
 		if (this.savedState) {
 			const editor = EditorCore.getInstance();
 			editor.timeline.updateTracks(this.savedState);
+			if (this.savedTransitions) editor.scenes.updateSceneTransitions({ transitions: this.savedTransitions });
 		}
 	}
 }

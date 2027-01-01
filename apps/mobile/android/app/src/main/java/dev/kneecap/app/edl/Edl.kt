@@ -44,6 +44,8 @@ data class EdlMeta(
     val sceneId: String,
     val sceneName: String,
     val durationTicks: Long,
+    /** The background colour of the project, 0xRRGGBB. */
+    val backgroundRgb: Int = 0,
 )
 
 enum class EdlAssetKind { VIDEO, IMAGE, AUDIO }

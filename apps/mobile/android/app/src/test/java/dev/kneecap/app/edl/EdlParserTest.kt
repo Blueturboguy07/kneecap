@@ -288,4 +288,16 @@ class EdlParserTest {
         // Static clips carry an empty list, not null.
         assertTrue(edl.mainTrack()!!.clips[0].animations.isEmpty())
     }
+
+    @Test
+    fun `the background colour of the project`() {
+        fun rgb(background: String): Int = EdlParser.parse(
+            sampleEdlJson().apply { getJSONObject("meta").put("background", JSONObject(background)) },
+        ).meta.backgroundRgb
+        assertEquals(0x3478F6, rgb("""{"type":"color","color":"#3478f6"}"""))
+        assertEquals(0xFFFFFF, rgb("""{"type":"color","color":"#FFF"}"""))
+        assertEquals(0, rgb("""{"type":"color","color":"#000000"}"""))
+        assertEquals(0, rgb("""{"type":"color","color":"transparent"}"""))
+        assertEquals(0, rgb("""{"type":"blur","blurIntensity":10}"""))
+    }
 }

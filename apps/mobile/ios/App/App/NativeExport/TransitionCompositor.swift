@@ -391,7 +391,9 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 		kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
 	]
 
-	private let ciContext = CIContext()
+	/// The preview mixes sRGB values; the default of Core Image is linear light, where the middle of a fade and each half
+	/// clear layer are brighter.
+	private let ciContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB) as Any])
 	private var renderContextQueue = DispatchQueue(label: "app.kneecap.export.compositor.context")
 	private var renderContext: AVVideoCompositionRenderContext?
 
@@ -443,12 +445,9 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 
 			var image: CIImage
 			if var primaryImage = primarySource {
-				if let brightness = instruction.primaryBrightness {
-					primaryImage = primaryImage.applyingFilter("CIColorControls", parameters: ["inputBrightness": brightness])
-				}
-				if let adjust = instruction.primaryAdjust {
-					primaryImage = adjust.apply(to: primaryImage, renderSize: renderSize)
-				}
+				primaryImage = Self.adjusted(
+					primaryImage, brightness: instruction.primaryBrightness, adjust: instruction.primaryAdjust, renderSize: renderSize
+				)
 				image = Self.place(
 					image: primaryImage,
 					placement: instruction.primaryPlacement.resolved(atCompositionTicks: compositionTicks),
@@ -467,28 +466,23 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 				secondarySource = instruction.secondaryStill
 			}
 			if var secondaryImage = secondarySource {
-				if let brightness = instruction.secondaryBrightness {
-					secondaryImage = secondaryImage.applyingFilter("CIColorControls", parameters: ["inputBrightness": brightness])
-				}
-				if let adjust = instruction.secondaryAdjust {
-					secondaryImage = adjust.apply(to: secondaryImage, renderSize: renderSize)
-				}
+				secondaryImage = Self.adjusted(
+					secondaryImage, brightness: instruction.secondaryBrightness, adjust: instruction.secondaryAdjust, renderSize: renderSize
+				)
 				secondaryImage = Self.place(
 					image: secondaryImage,
 					placement: instruction.secondaryPlacement.resolved(atCompositionTicks: compositionTicks),
 					renderSize: renderSize
-				).composited(over: background)
+				)
 				let progress = Self.progress(
 					at: asyncVideoCompositionRequest.compositionTime,
 					windowStart: instruction.transitionWindowStart ?? .zero,
 					windowDuration: instruction.transitionWindowDuration ?? .zero
 				)
-				image = Self.blend(
-					from: image,
-					to: secondaryImage,
-					progress: progress,
-					kind: instruction.transitionKind ?? "cross_fade"
-				)
+				// As in the preview (`applyTransitionsToSceneTracks`) and on Android: the next clip gets visible over the last
+				// one. So beside a photo of another shape the last clip stays until the end of the fade. Each kind of
+				// transition is this fade.
+				image = Self.fading(secondaryImage, to: progress).composited(over: image)
 			}
 
 			// Picture-in-picture layers, ascending zIndex (pre-sorted by
@@ -536,9 +530,7 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 					.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
 					.transformed(by: CGAffineTransform(translationX: billboard.rect.minX, y: ciOriginY))
 				if billboard.opacity < 1 {
-					placed = placed.applyingFilter("CIColorMatrix", parameters: [
-						"inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(billboard.opacity)),
-					])
+					placed = Self.fading(placed, to: billboard.opacity)
 				}
 				image = placed.composited(over: image)
 			}
@@ -608,9 +600,7 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 		result = result.transformed(by: transform)
 
 		if placement.opacity < 1 {
-			result = result.applyingFilter("CIColorMatrix", parameters: [
-				"inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, placement.opacity))),
-			])
+			result = fading(result, to: placement.opacity)
 		}
 		return result
 	}
@@ -654,35 +644,19 @@ public final class EdlTransitionCompositor: NSObject, AVVideoCompositing {
 		return min(1, max(0, elapsed / windowDuration.seconds))
 	}
 
-	/// `CIDissolveTransition` is Apple's own built-in Core Image dissolve —
-	/// i.e. a cross-fade — used directly rather than hand-rolled alpha
-	/// compositing (plan §5 risk #4: "restrict v1 to transitions expressible
-	/// as alpha/transform ramps over an overlap window" — a dissolve IS
-	/// exactly that ramp, and `CIDissolveTransition` is the canonical
-	/// Core Image primitive for it). Any `kind` other than a recognized
-	/// cross-fade alias falls back to the same dissolve rather than
-	/// aborting the export — an unrecognized transition KIND is a producer
-	/// concern (the picker UI shouldn't offer it), not a reason for the
-	/// exporter to fail an otherwise-valid EDL; see plan §2.3 rule 3, "any
-	/// effect that cannot pass [golden-frame parity] is cut from v1" — that
-	/// cutting happens at the UI/producer layer, this is the export layer's
-	/// defensive fallback.
-	static func blend(from: CIImage, to: CIImage, progress: Double, kind: String) -> CIImage {
-		let filter = CIFilter(name: "CIDissolveTransition")
-		filter?.setValue(from, forKey: kCIInputImageKey)
-		filter?.setValue(to, forKey: "inputTargetImage")
-		filter?.setValue(progress, forKey: "inputTime")
-		guard let output = filter?.outputImage else {
-			// Should not happen (CIDissolveTransition is always available),
-			// but never crash an export over a filter-graph failure —
-			// degrade to a hard cut at the midpoint instead.
-			return progress < 0.5 ? from : to
-		}
-		// CIDissolveTransition's output extent is the union/intersection of
-		// its two inputs' extents depending on their alpha; crop back to
-		// `from`'s extent (both sources are always frames of identical
-		// render-context size in this pipeline) so the composed frame has
-		// no stray transparent border.
-		return output.cropped(to: from.extent)
+	/// `image` with its opacity multiplied by `opacity`.
+	static func fading(_ image: CIImage, to opacity: Double) -> CIImage {
+		image.applyingFilter("CIColorMatrix", parameters: [
+			"inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(max(0, opacity))),
+		])
+	}
+
+	/// The colour changes of a clip. They are made for linear light, so the picture goes there and back.
+	static func adjusted(_ image: CIImage, brightness: Double?, adjust: AdjustSettings?, renderSize: CGSize) -> CIImage {
+		guard brightness != nil || adjust != nil else { return image }
+		var result = image.applyingFilter("CISRGBToneCurveToLinear")
+		if let brightness { result = result.applyingFilter("CIColorControls", parameters: ["inputBrightness": brightness]) }
+		if let adjust { result = adjust.apply(to: result, renderSize: renderSize) }
+		return result.applyingFilter("CILinearToSRGBToneCurve")
 	}
 }

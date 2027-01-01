@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { partOf } from "@/test-support/part-of";
 import {
 	CANVAS2D_BLEND_OPERATIONS,
 	Canvas2dCompositor,
@@ -79,14 +80,14 @@ function fakeSurface({
 		drawImage: record("drawImage"),
 	};
 	return {
-		canvas: { width, height, label } as unknown as Canvas2dSurface["canvas"],
-		context: context as unknown as Canvas2dSurface["context"],
+		canvas: partOf<Canvas2dSurface["canvas"]>({ width, height, label }),
+		context: partOf<Canvas2dSurface["context"]>(context),
 		calls,
 		label,
 	};
 }
 
-function fullCanvas(width: number, height: number): QuadTransformDescriptor {
+function fullCanvas({ width, height }: { width: number; height: number }): QuadTransformDescriptor {
 	return {
 		centerX: width / 2,
 		centerY: height / 2,
@@ -103,7 +104,7 @@ function layer(
 ): FrameItemDescriptor {
 	return {
 		type: "layer",
-		transform: fullCanvas(100, 50),
+		transform: fullCanvas({ width: 100, height: 50 }),
 		opacity: 1,
 		blendMode: "normal",
 		effectPassGroups: [],
@@ -125,7 +126,7 @@ function setup() {
 	return { compositor, created, target };
 }
 
-const photo = { label: "photo" } as unknown as CanvasImageSource;
+const photo = partOf<CanvasImageSource>({ label: "photo" });
 
 describe("Canvas2dCompositor", () => {
 	test("paints the clear colour, then each layer with its opacity and blend mode", () => {
@@ -154,7 +155,7 @@ describe("Canvas2dCompositor", () => {
 					textureId: "photo",
 					opacity: 0.5,
 					blendMode: "multiply",
-					transform: { ...fullCanvas(100, 50), width: 20, height: 10 },
+					transform: { ...fullCanvas({ width: 100, height: 50 }), width: 20, height: 10 },
 				}),
 			],
 		};
@@ -206,7 +207,7 @@ describe("Canvas2dCompositor", () => {
 	test("cuts a masked layer with destination-in, or destination-out when inverted", () => {
 		for (const inverted of [false, true]) {
 			const { compositor, created, target } = setup();
-			const maskSource = { label: "mask" } as unknown as CanvasImageSource;
+			const maskSource = partOf<CanvasImageSource>({ label: "mask" });
 			const frame: FrameDescriptor = {
 				width: 100,
 				height: 50,

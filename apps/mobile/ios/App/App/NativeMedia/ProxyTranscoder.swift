@@ -272,37 +272,45 @@ public enum ProxyTranscoder {
 		// to a stall (observed live: 27% after 4 minutes on a 6s clip,
 		// #/autotest 2026-08-19). Concurrent draining is the standard
 		// AVAssetWriter pattern. `WriterFeed` runs each loop.
-		if let audioReaderOutput, let audioWriterInput {
-			async let videoDone: Void = runVideoPhase(
-				reader: reader,
-				readerOutput: videoReaderOutput,
-				writer: writer,
-				writerInput: videoWriterInput,
-				adaptor: adaptor,
-				durationSeconds: durationSeconds,
-				stopped: stopped,
-				onProgress: onProgress
-			)
-			async let audioDone: Void = runAudioPhase(
-				reader: reader,
-				readerOutput: audioReaderOutput,
-				writer: writer,
-				writerInput: audioWriterInput,
-				stopped: stopped
-			)
-			try await videoDone
-			try await audioDone
-		} else {
-			try await runVideoPhase(
-				reader: reader,
-				readerOutput: videoReaderOutput,
-				writer: writer,
-				writerInput: videoWriterInput,
-				adaptor: adaptor,
-				durationSeconds: durationSeconds,
-				stopped: stopped,
-				onProgress: onProgress
-			)
+		do {
+			if let audioReaderOutput, let audioWriterInput {
+				async let videoDone: Void = runVideoPhase(
+					reader: reader,
+					readerOutput: videoReaderOutput,
+					writer: writer,
+					writerInput: videoWriterInput,
+					adaptor: adaptor,
+					durationSeconds: durationSeconds,
+					stopped: stopped,
+					onProgress: onProgress
+				)
+				async let audioDone: Void = runAudioPhase(
+					reader: reader,
+					readerOutput: audioReaderOutput,
+					writer: writer,
+					writerInput: audioWriterInput,
+					stopped: stopped
+				)
+				try await videoDone
+				try await audioDone
+			} else {
+				try await runVideoPhase(
+					reader: reader,
+					readerOutput: videoReaderOutput,
+					writer: writer,
+					writerInput: videoWriterInput,
+					adaptor: adaptor,
+					durationSeconds: durationSeconds,
+					stopped: stopped,
+					onProgress: onProgress
+				)
+			}
+		} catch {
+			// Both loops have ended here.
+			reader.cancelReading()
+			writer.cancelWriting()
+			try? FileManager.default.removeItem(at: outputURL)
+			throw error
 		}
 
 		if stopped() {
@@ -312,6 +320,7 @@ public enum ProxyTranscoder {
 		}
 		await writer.finishWriting()
 		if writer.status != .completed {
+			try? FileManager.default.removeItem(at: outputURL)
 			throw ProxyTranscodeError.writerFailed(writer.error)
 		}
 

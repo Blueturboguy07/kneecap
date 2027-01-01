@@ -70,6 +70,7 @@ export {
 	loadedMediaFaultText,
 	buildMediaAssetFromNativeImport,
 	type LoadedMedia,
+	deleteProjectsWithMedia,
 	removeUnusedMedia,
 	type NativeMediaSource,
 	type NativeMediaHandle,

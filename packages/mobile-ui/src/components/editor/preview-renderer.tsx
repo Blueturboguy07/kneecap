@@ -581,8 +581,10 @@ function usePreviewTransformGesture({
 
 	/** Re-anchor after a finger joins/leaves: bank the current transform and
 	 *  restart deltas from the new pointer geometry. */
-	const reanchor = (session: Session) => {
+	const reanchor = (session: Session, change: () => void) => {
+		// Before the finger joins or leaves: the middle of the fingers jumps then, and the picture must not.
 		const current = currentTransform(session);
+		change();
 		session.anchorPositionX = current.positionX;
 		session.anchorPositionY = current.positionY;
 		session.anchorScaleX = current.scaleX;
@@ -768,8 +770,7 @@ function usePreviewTransformGesture({
 		if (existing) {
 			// A handle drag is one finger; another finger does not change it.
 			if (existing.mode !== "move") return;
-			existing.pointers.set(event.pointerId, point);
-			reanchor(existing);
+			reanchor(existing, () => existing.pointers.set(event.pointerId, point));
 			return;
 		}
 
@@ -875,11 +876,13 @@ function usePreviewTransformGesture({
 		onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => {
 			const session = sessionRef.current;
 			if (!session || !session.pointers.has(event.pointerId)) return;
-			session.pointers.delete(event.pointerId);
-			if (session.pointers.size > 0) {
-				if (session.mode === "move") reanchor(session);
+			if (session.pointers.size > 1) {
+				const lift = () => session.pointers.delete(event.pointerId);
+				if (session.mode === "move") reanchor(session, lift);
+				else lift();
 				return;
 			}
+			session.pointers.delete(event.pointerId);
 			const ended = endSession(true);
 			// Only a real drag swallows the up-event; a plain tap (session
 			// opened but never moved) bubbles — harmlessly, now that the

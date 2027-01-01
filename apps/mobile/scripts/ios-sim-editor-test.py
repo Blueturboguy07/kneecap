@@ -950,6 +950,8 @@ class EditorTest:
             off = empty["offFraction"]
             self.record("B", "empty preview is one colour (the preview area is right)", off <= 0.003,
                         f"{off:.2%} of the preview is not the main colour")
+        hint_line = next((t for _, t in self.texts("HINT ")), "HINT (no line)")
+        self.record("B", "an empty video says what to add, and a text takes the line away", hint_line.startswith("HINT PASS"), hint_line[:200])
         text_line = next((t for _, t in self.texts("TEXT ")), "TEXT (no line)")
         if text:
             base = empty["offFraction"] if empty else 0.0

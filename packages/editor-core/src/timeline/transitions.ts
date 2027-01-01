@@ -201,6 +201,22 @@ export function remapNominalTick({
 	return ticks(Math.max(0, nominalTick - shift));
 }
 
+/** A clip that was cut into parts keeps its fade to the next clip: it goes to the last part. The same array when there is none. */
+export function moveTransition({
+	transitions,
+	from,
+	to,
+}: {
+	transitions: TSceneTransition[];
+	from: string;
+	to: string;
+}): TSceneTransition[] {
+	if (!transitions.some((transition) => transition.afterElementId === from)) return transitions;
+	return transitions.map((transition) =>
+		transition.afterElementId === from ? { ...transition, id: `transition-${to}`, afterElementId: to } : transition,
+	);
+}
+
 const FADE_CHANNEL_KEY = "opacity";
 
 /** 0.04 s: a finger puts the end of a text on a frame, not exactly on the end of the last clip. */

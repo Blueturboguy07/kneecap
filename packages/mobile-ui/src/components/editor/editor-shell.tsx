@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { TICKS_PER_SECOND, type EditorCore, type NativeImportProgress } from "@kneecap/editor-core";
 import { cn } from "../../lib/cn";
 import { shownError } from "../../lib/shown-error";
@@ -47,6 +47,7 @@ import {
 	setElementParam,
 	selectElement,
 	insertTextElement,
+	isVideoEmpty,
 	importAndPlaceOverlay,
 	setMainTrackTransition,
 	togglePlayback,
@@ -240,6 +241,8 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 	const [ready, setReady] = useState(false);
 	const [activeSheet, setActiveSheet] = useState<SheetId | null>(typeText ? "text" : null);
 	const [typeAtOnce, setTypeAtOnce] = useState(typeText);
+	/** The step that put in the words "Your text" ("Start with text"). */
+	const sampleText = useRef(editor.command.getLastCommand());
 	/**
 	 * Fullscreen preview is an IN-APP expansion, not the Fullscreen API.
 	 * `Element.requestFullscreen` is unimplemented in WKWebView for anything
@@ -280,6 +283,8 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 	/** Neutral (non-error) chrome strip — "nothing to cut" is a RESULT, not a
 	 *  failure, and the red error treatment reads as a crash. */
 	const [chromeNotice, setChromeNotice] = useState<string | null>(null);
+	/** The person pressed Export, and the video was empty. */
+	const [needsContent, setNeedsContent] = useState(false);
 	/** Non-null while a clip's audio is being decoded and measured. The first
 	 *  analysis of a long clip is seconds of silent work; without this the
 	 *  verb looks dead, exactly like the import flow did before its overlay. */
@@ -390,6 +395,8 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 	})();
 
 	const closeSheet = () => {
+		// "Start with text", and the person typed nothing: "Your text" does not stay in the film. Redo brings it back.
+		if (typeAtOnce && editor.command.getLastCommand() === sampleText.current) editor.command.undo();
 		setActiveSheet(null);
 		setTypeAtOnce(false); // later "Edit text" does not mark the words
 	};
@@ -398,6 +405,12 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 	 *  preview, not from the timeline (components.css), so the timeline keeps its height
 	 *  and no track goes under the bar. */
 	const showClipTools = Boolean(selectedRef && selectedElement);
+	const scene = editor.scenes.getActiveSceneOrNull();
+	const isEmpty = scene !== null && isVideoEmpty(scene.tracks);
+	/** An empty video would be a black film. */
+	const openExport = () => (isEmpty ? setNeedsContent(true) : setActiveSheet("export"));
+	// Not over an open sheet: it lay on the button "Add text".
+	const notice = chromeNotice ?? (needsContent && isEmpty && !activeSheet ? "This video is empty. Add text, a photo or a video first." : null);
 
 	return (
 		<div
@@ -413,8 +426,8 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 				onClose={onBack}
 				// 1.0.8: the export size (the export sheet sets it); the canvas is the layout.
 				resolutionLabel={resolutionLabelFor(getExportSize({ settings }))}
-				onOpenExportSettings={() => setActiveSheet("export")}
-				onExport={() => setActiveSheet("export")}
+				onOpenExportSettings={openExport}
+				onExport={openExport}
 				extra={topBarExtra}
 			/>
 			{/* NO tap-to-play on the stage (founder, 2026-08-22): the tap fired
@@ -433,6 +446,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 				    params (opacity/blendMode included), so the span's partial
 				    re-implementation of that is gone with it. */}
 				<PreviewRenderer />
+				{isEmpty && !activeSheet && <p className="cc-preview-stage__hint">This video is empty. Add text, a photo or a video.</p>}
 			</PreviewStage>
 			<PlaybackBar
 				isPlaying={isPlaying}
@@ -520,13 +534,16 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 				</button>
 			)}
 
-			{chromeNotice && (
+			{notice && (
 				<button
 					type="button"
 					className="cc-chrome-error cc-chrome-error--notice"
-					onClick={() => setChromeNotice(null)}
+					onClick={() => {
+						setChromeNotice(null);
+						setNeedsContent(false);
+					}}
 				>
-					{chromeNotice}
+					{notice}
 				</button>
 			)}
 

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { partOf } from "@/test-support/part-of";
 import { EditorCore } from "@/core";
 import { Command } from "@/commands/base-command";
 import { fakeIndexedDB } from "@/services/storage/__tests__/fake-indexeddb";
 
 const real = globalThis.indexedDB;
 beforeEach(() => {
-	globalThis.indexedDB = fakeIndexedDB(new Map()) as unknown as IDBFactory;
+	globalThis.indexedDB = partOf<IDBFactory>(fakeIndexedDB(new Map()));
 	spyOn(console, "error").mockImplementation(() => {});
 	EditorCore.reset();
 });

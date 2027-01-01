@@ -21,6 +21,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // WebContent process's audio setup (the AudioComponentRegistrar
         // noise seen in the 2026-08-19 device log).
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        let start = Date()
+        DispatchQueue.global(qos: .utility).async { MediaSandbox.removeUnfinished(before: start) }
         return true
     }
 
