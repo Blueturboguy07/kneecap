@@ -728,6 +728,50 @@ for (seconds, color) in [(1.0, (200, 40, 40)), (1.75, (120, 100, 40)), (3.0, (40
 	check(near > 0.9, "at \(seconds) s the photos have the color \(color) (fraction \(near))")
 }
 
+// --- 16. The switch "Maintain pitch" (up to 1.0.22 the film always kept the pitch). The fixture is a 440 Hz tone. Two
+// clips at 2x, the first one with the switch off and the second one on, as the main row, as a layer and as a sound. ---
+print("== 16. The pitch of a clip with a changed speed follows the switch ==")
+for place in ["main", "layer", "sound"] {
+	let assetId = (edlJson["assets"] as! [[String: Any]])[0]["assetId"] as! String
+	let clips: [[String: Any]] = [false, true].enumerated().map { index, keeps in
+		var clip = clipDict(
+			id: "pitch-\(index)", assetId: assetId, start: t(Double(index)), duration: t(1.0), sourceStart: t(0), sourceEnd: t(2.0),
+			speedNum: 2, speedDen: 1, volumeDb: 0, effects: []
+		)
+		clip["maintainPitch"] = keeps
+		if place == "sound" { clip["kind"] = "audio" }
+		return clip
+	}
+	var main = (edlJson["tracks"] as! [[String: Any]])[0]
+	var tracks: [[String: Any]] = []
+	if place == "main" {
+		main["clips"] = clips
+		tracks = [main]
+	} else {
+		var silent = clipDict(
+			id: "silent", assetId: assetId, start: t(0), duration: t(2.0), sourceStart: t(0), sourceEnd: t(2.0),
+			speedNum: 1, speedDen: 1, volumeDb: 0, effects: []
+		)
+		silent["muted"] = true
+		var other = main
+		main["clips"] = [silent]
+		other["trackId"] = "track-pitch"
+		other["kind"] = place == "layer" ? "overlay" : "audio"
+		other["trackType"] = place == "layer" ? "video" : "audio"
+		other["clips"] = clips
+		tracks = [main, other]
+	}
+	var pitchJson = edlJson
+	pitchJson["tracks"] = tracks
+	pitchJson["transitions"] = [] as [[String: Any]]
+	pitchJson["overlays"] = [] as [[String: Any]]
+	let pitchURL = workDir.appendingPathComponent("pitch-\(place).mp4")
+	_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: pitchJson), resolveAssetURL: { _ in fixtureURL }, outputURL: pitchURL, onProgress: { _ in })
+	let off = try toneHz(in: pitchURL, from: 0.4, to: 0.9), on = try toneHz(in: pitchURL, from: 1.4, to: 1.9)
+	check(abs(off - 880) < 30, "\(place), switch off: 440 Hz at 2x is 880 Hz (got \(Int(off)) Hz)")
+	check(abs(on - 440) < 30, "\(place), switch on: 440 Hz at 2x stays 440 Hz (got \(Int(on)) Hz)")
+}
+
 // --- Non-square pixels (1.0.14): a file that stores 1080x1080 pixels and is
 // shown as 9:16 decodes to a SQUARE buffer. The export must fill the vertical
 // frame; before 1.0.14 it drew the picture squeezed into a square between two
@@ -870,6 +914,28 @@ func extractFrame(from url: URL, at seconds: Double) throws -> RGBAFrame {
 /// Downsampled (every 4th pixel, both axes) mean absolute difference across
 /// R/G/B — a coarse but real, unmocked numeric signal, not a hash equality
 /// check that would only tell us "identical or not."
+/// The frequency of a clean tone: how often the sound goes up through zero in this part of the file.
+func toneHz(in url: URL, from start: Double, to end: Double) throws -> Double {
+	let asset = AVURLAsset(url: url)
+	let reader = try AVAssetReader(asset: asset)
+	let output = AVAssetReaderTrackOutput(track: asset.tracks(withMediaType: .audio)[0], outputSettings: [
+		AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+		AVLinearPCMIsNonInterleaved: false, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
+	])
+	reader.add(output)
+	reader.startReading()
+	var samples: [Int16] = []
+	while let buffer = output.copyNextSampleBuffer(), let data = buffer.dataBuffer {
+		var part = [Int16](repeating: 0, count: data.dataLength / 2)
+		CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: part.count * 2, destination: &part)
+		samples += part
+	}
+	let slice = Array(samples[min(samples.count, Int(start * 44100))..<min(samples.count, Int(end * 44100))])
+	let ups = slice.indices.dropFirst().filter { slice[$0 - 1] < 0 && slice[$0] >= 0 }
+	guard let first = ups.first, let last = ups.last, last > first else { return 0 }
+	return Double(ups.count - 1) * 44100 / Double(last - first)
+}
+
 func meanAbsDiff(_ a: RGBAFrame, _ b: RGBAFrame) -> Double {
 	guard a.width == b.width, a.height == b.height else { return 255 }
 	var total: Double = 0
