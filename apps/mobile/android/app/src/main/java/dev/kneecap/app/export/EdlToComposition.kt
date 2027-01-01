@@ -36,10 +36,12 @@ import dev.kneecap.app.edl.EdlTransform
  * of the film from it. So the order is from the top to the bottom:
  *   0                    -> a clear picture as long as the film. Only when a
  *                           layer or a cross-fade follows.
- *   next..               -> one sequence per clip on an `overlay` track of
- *                           `trackType` video/graphic (PiP-style layers).
- *   next..               -> one sequence per transition. Each kind is a
- *                           cross-fade, as in the preview and on the iPhone.
+ *   next..               -> one sequence per `overlay` track of `trackType`
+ *                           video/graphic (PiP-style layers), or more when
+ *                           its clips lie over each other (`FilmTimes.lanes`).
+ *   next                 -> one sequence with all the cross-fades. Each kind of
+ *                           transition is one, as in the preview and on the
+ *                           iPhone. Clear pictures are between them.
  *   next                 -> base sequence: every main-track video/image clip,
  *                           hard-cut, in order. Always fully opaque. A clip
  *                           after a cross-fade starts here at the end of the
@@ -66,6 +68,10 @@ object EdlToComposition {
     private const val BLACK_PNG =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAC0lEQVR42mNgQAYAAA4AATo1BFYAAAAASUVORK5CYII="
 
+    /** 2 x 2 clear pixels. */
+    private const val CLEAR_PNG =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII="
+
     /** A project with only text or stickers has no photo or film, and media3 needs a picture below them:
      *  a black photo as long as the project. Any other project stays as it is. */
     internal fun withPictureBelow(edl: Edl): Edl {
@@ -90,6 +96,7 @@ object EdlToComposition {
         rotationDegrees = 0,
         hasAudio = false,
     )
+    private val CLEAR_ASSET = BLACK_ASSET.copy(assetId = "clear", name = "clear", sourceUri = CLEAR_PNG)
 
     private fun blackClip(endTicks: Long) = EdlClip(
         clipId = "black",
@@ -146,17 +153,47 @@ object EdlToComposition {
         // `meta.durationTicks`, so a stale meta value cannot cut a tail short.
         val mainEndTicks = mainClips.maxOf { it.startTicks + it.durationTicks }
         val projectEndTicks = maxOf(timelineEndTicks(edl), mainEndTicks)
+        /** A black or clear picture in the size of the film. Not `addGap`: its pictures are 16 x 16, and media3 1.11
+         *  throws away the pictures that wait for the compositor when the size changes inside a sequence
+         *  (`TexturePool.ensureConfigured`). The last picture of a fade was then the clip below it: a flash. */
+        fun still(asset: EdlAsset, ticks: Long) = buildEditedMediaItem(
+            clip = blackClip(ticks),
+            asset = asset,
+            us = ::us,
+            ticksPerSecond = tps,
+            canvasWidth = edl.meta.canvasWidth,
+            canvasHeight = edl.meta.canvasHeight,
+            frameRate = outputFrameRate,
+            outputWidth = edl.output.resolutionWidth,
+            outputHeight = edl.output.resolutionHeight,
+            removeAudio = true,
+        )
+        val frameTicks = tps / outputFrameRate
+
         // The pictures above the main row, from the bottom to the top, each with its opacity at a time of the film.
         val above = mutableListOf<Pair<EditedMediaItemSequence, (Long) -> Float>>()
-        /** Clear before and after its time. A sequence that ends keeps its last picture on the film, so blank
-         *  frames follow it. */
-        fun addAbove(item: EditedMediaItem, startUs: Long, endUs: Long, opacity: (Long) -> Float) {
+        /** `clips` are in the times of the film and do not lie over each other. It is clear before and after each. */
+        fun addAbove(clips: List<EdlClip>, item: (EdlClip) -> EditedMediaItem, opacity: (EdlClip, Long) -> Float) {
             val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
-            if (startUs > 0) sequence.addGap(startUs)
-            sequence.addItem(item)
-            val restUs = us(projectEndTicks) - endUs
-            if (restUs > 0) sequence.addGap(restUs)
-            above.add(sequence.build() to { timeUs -> if (timeUs < startUs || timeUs > endUs - 1_000) 0f else opacity(timeUs) })
+            var cursorTicks = 0L
+            fun clearUntil(ticks: Long) {
+                if (ticks - cursorTicks < frameTicks) return
+                sequence.addItem(still(CLEAR_ASSET, ticks - cursorTicks))
+                cursorTicks = ticks
+            }
+            for (clip in clips) {
+                clearUntil(clip.startTicks)
+                sequence.addItem(item(clip))
+                cursorTicks += clip.durationTicks
+            }
+            // A sequence that ends keeps its last picture on the film.
+            clearUntil(projectEndTicks)
+            above.add(
+                sequence.build() to { timeUs ->
+                    clips.find { timeUs >= us(it.startTicks) && timeUs <= us(it.startTicks + it.durationTicks) - 1_000 }
+                        ?.let { opacity(it, timeUs) } ?: 0f
+                },
+            )
         }
 
         // -- base sequence, hard-cut, always opaque ---------------------------
@@ -192,15 +229,15 @@ object EdlToComposition {
         // Black tail. Without it the video stream simply STOPS at the last
         // main clip while the overlays (and the audio) run on — an export
         // whose captions ran past the final clip lost them entirely, and the
-        // file ended up with a 9s video track under a 11.9s audio track. A gap
-        // in a video-declared sequence is exactly the blank-frame filler iOS
-        // gets from its pacer lane.
-        if (mainEndTicks < projectEndTicks) {
-            baseSeqBuilder = baseSeqBuilder.addGap(us(projectEndTicks - mainEndTicks))
+        // file ended up with a 9s video track under a 11.9s audio track.
+        if (projectEndTicks - mainEndTicks >= frameTicks) {
+            baseSeqBuilder = baseSeqBuilder.addItem(still(BLACK_ASSET, projectEndTicks - mainEndTicks))
         }
 
-        // -- one sequence per cross-fade transition ---------------------------
+        // -- the cross-fades ---------------------------------------------------
         val clipsByStart = mainClips
+        val heads = mutableListOf<EdlClip>()
+        val windows = mutableMapOf<String, TransitionAlphaMath.Window>()
         for (transition in edl.transitions) {
             val afterIdx = clipsByStart.indexOfFirst { it.clipId == transition.afterClipId }
             if (afterIdx < 0) {
@@ -224,35 +261,42 @@ object EdlToComposition {
                 )
             }
 
-            val windowStartTicks = incomingClip.startTicks
-            val windowStartUs = us(windowStartTicks)
-            val windowEndUs = us(afterClip.startTicks + afterClip.durationTicks)
-
-            val headClip = incomingClip.copy(
-                durationTicks = transition.durationTicks,
-                sourceEndTicks = incomingClip.sourceStartTicks +
-                    Math.round(transition.durationTicks * incomingClip.speed.toDouble()),
+            // The head stays a little after the fade: the base row has its first picture of this clip only later when
+            // the clip is slow or cut between two pictures. Not on a clip that is partly clear: it would lie over itself.
+            val restTicks = incomingClip.durationTicks - transition.durationTicks - (fades[incomingClip.clipId] ?: 0L)
+            val opaque = incomingClip.opacity == 1.0 && !KeyframeEvaluator.hasOpacityAnimation(incomingClip)
+            val headTicks = transition.durationTicks + if (opaque) restTicks.coerceIn(0L, tps / 4) else 0L
+            heads += incomingClip.copy(
+                durationTicks = headTicks,
+                sourceEndTicks = incomingClip.sourceStartTicks + Math.round(headTicks * incomingClip.speed.toDouble()),
             )
-            val overlayItem = buildEditedMediaItem(
-                clip = headClip,
-                asset = requireAsset(edl, headClip),
-                us = ::us,
-                ticksPerSecond = tps,
-                // The head plays the incoming clip's first `d` ticks starting
-                // at the window, so that is its keyframe-local zero.
-                itemStartTicks = windowStartTicks,
-                canvasWidth = edl.meta.canvasWidth,
-                canvasHeight = edl.meta.canvasHeight,
-                frameRate = outputFrameRate,
-                // The same size as in the base sequence: without it the
-                // picture jumps to another size at the end of the fade.
-                outputWidth = edl.output.resolutionWidth,
-                outputHeight = edl.output.resolutionHeight,
-                // The sound of both clips is in the audio sequences below.
-                removeAudio = true,
+            windows[incomingClip.clipId] = TransitionAlphaMath.Window(
+                us(incomingClip.startTicks),
+                us(afterClip.startTicks + afterClip.durationTicks),
             )
-            val window = TransitionAlphaMath.Window(windowStartUs, windowEndUs)
-            addAbove(overlayItem, windowStartUs, windowEndUs) { TransitionAlphaMath.alphaAt(window, it) }
+        }
+        for (lane in FilmTimes.lanes(heads)) {
+            addAbove(
+                lane,
+                item = { head ->
+                    buildEditedMediaItem(
+                        clip = head,
+                        asset = requireAsset(edl, head),
+                        us = ::us,
+                        ticksPerSecond = tps,
+                        canvasWidth = edl.meta.canvasWidth,
+                        canvasHeight = edl.meta.canvasHeight,
+                        frameRate = outputFrameRate,
+                        // The same size as in the base sequence: without it the
+                        // picture jumps to another size at the end of the fade.
+                        outputWidth = edl.output.resolutionWidth,
+                        outputHeight = edl.output.resolutionHeight,
+                        // The sound of both clips is in the audio sequences below.
+                        removeAudio = true,
+                    )
+                },
+                opacity = { head, timeUs -> TransitionAlphaMath.alphaAt(windows.getValue(head.clipId), timeUs) },
+            )
         }
 
         // -- overlay video/graphic tracks (PiP-style layers) ---------
@@ -261,31 +305,33 @@ object EdlToComposition {
                 (it.trackType == EdlTrackType.VIDEO || it.trackType == EdlTrackType.GRAPHIC)
         }
         for (track in overlayVisualTracks) {
-            for (clip in track.clips.sortedBy { it.startTicks }) {
-                // Stickers and graphics have no media asset: the preview-drawn
-                // overlay frames carry them (1.0.7, see OverlayClips).
-                if (!OverlayClips.isPipMediaClip(clip)) continue
-                val asset = requireAsset(edl, clip)
-                val item = buildEditedMediaItem(
-                    clip = clip,
-                    asset = asset,
-                    us = ::us,
-                    ticksPerSecond = tps,
-                    canvasWidth = edl.meta.canvasWidth,
-                    canvasHeight = edl.meta.canvasHeight,
-                    frameRate = outputFrameRate,
-                    outputWidth = edl.output.resolutionWidth,
-                    outputHeight = edl.output.resolutionHeight,
-                    removeAudio = true, // PiP/overlay visual layers are silent in v1.
-                    // `addAbove` has the opacity: a layer lies over a picture, so it needs real alpha.
-                    applyOpacity = false,
+            // Stickers and graphics have no media asset: the preview-drawn
+            // overlay frames carry them (1.0.7, see OverlayClips).
+            for (lane in FilmTimes.lanes(track.clips.filter { OverlayClips.isPipMediaClip(it) })) {
+                addAbove(
+                    lane,
+                    item = { clip ->
+                        buildEditedMediaItem(
+                            clip = clip,
+                            asset = requireAsset(edl, clip),
+                            us = ::us,
+                            ticksPerSecond = tps,
+                            canvasWidth = edl.meta.canvasWidth,
+                            canvasHeight = edl.meta.canvasHeight,
+                            frameRate = outputFrameRate,
+                            outputWidth = edl.output.resolutionWidth,
+                            outputHeight = edl.output.resolutionHeight,
+                            removeAudio = true, // PiP/overlay visual layers are silent in v1.
+                            // `addAbove` has the opacity: a layer lies over a picture, so it needs real alpha.
+                            applyOpacity = false,
+                        )
+                    },
+                    opacity = { clip, timeUs ->
+                        val localTicks = KeyframeEvaluator.localTicks(timeUs, us(clip.startTicks), tps, clip.durationTicks)
+                        KeyframeEvaluator.resolveOpacity(clip.opacity, KeyframeEvaluator.visualChannels(clip), localTicks)
+                            .coerceIn(0.0, 1.0).toFloat()
+                    },
                 )
-                val startUs = us(clip.startTicks)
-                val channels = KeyframeEvaluator.visualChannels(clip)
-                addAbove(item, startUs, startUs + us(clip.durationTicks)) {
-                    val localTicks = KeyframeEvaluator.localTicks(it, startUs, tps, clip.durationTicks)
-                    KeyframeEvaluator.resolveOpacity(clip.opacity, channels, localTicks).coerceIn(0.0, 1.0).toFloat()
-                }
             }
         }
 
@@ -467,10 +513,6 @@ object EdlToComposition {
         frameRate: Int = 30,
         outputWidth: Int = 0,
         outputHeight: Int = 0,
-        /** Composition-time start of this item = keyframe-local tick 0.
-         *  Every sequence is gap-padded from 0, so it is the clip's own
-         *  startTicks except for a transition head (see the caller). */
-        itemStartTicks: Long = clip.startTicks,
         /** The first part of the clip that a cross-fade sequence shows: this item starts after it. */
         fadeInTicks: Long = 0L,
         /** False when the compositor owns this item's opacity (a layer). */
@@ -511,7 +553,7 @@ object EdlToComposition {
             // to emit across that span.
             mediaItemBuilder.setImageDurationMs(us(clip.durationTicks - fadeInTicks) / 1_000)
             // Media3 reads the kind of a picture from the end of its file name; this one has none.
-            if (sourceUri == BLACK_PNG) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
+            if (sourceUri == BLACK_PNG || sourceUri == CLEAR_PNG) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
         } else {
             mediaItemBuilder.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
@@ -522,7 +564,8 @@ object EdlToComposition {
         }
 
         val videoEffects = mutableListOf<Effect>()
-        val itemStartUs = us(itemStartTicks)
+        // Each sequence is padded from 0, so this is the time of the film at keyframe-local tick 0.
+        val itemStartUs = us(clip.startTicks)
         val animated = KeyframeEvaluator.hasVisualAnimations(clip)
         if (animated || !EdlTransformEffect.isIdentity(clip.transform)) {
             videoEffects.add(EdlTransformEffect(clip, canvasWidth, canvasHeight, itemStartUs, ticksPerSecond))

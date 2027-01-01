@@ -253,6 +253,10 @@ class ExportGoldenFrameInstrumentedTest {
         // From the top: the clear picture, the head of clip-b for the fade, the base (clip-a, clip-b hard-cut).
         // Then two for the sound: the sounds of the two clips lie over each other in the fade.
         assertEquals(5, composition.sequences.size)
+        // A gap has pictures of 16 x 16. A change of the size inside a sequence loses pictures of the fade.
+        for (sequence in composition.sequences.take(3)) {
+            assertTrue(sequence.editedMediaItems.all { it.mediaItem.localConfiguration != null })
+        }
     }
 
     /**

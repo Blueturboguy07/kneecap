@@ -114,7 +114,7 @@ describe("HIGH 1: Android skips sticker clips in the picture-in-picture loop", (
 	it("a non-media overlay clip never reaches requireAsset", () => {
 		const composition = code(`${ANDROID_MAIN}/export/EdlToComposition.kt`);
 		const loop = between(composition, "for (track in overlayVisualTracks) {", "val animated =");
-		const skip = loop.indexOf("if (!OverlayClips.isPipMediaClip(clip)) continue");
+		const skip = loop.indexOf("track.clips.filter { OverlayClips.isPipMediaClip(it) }");
 		expect(skip).toBeGreaterThan(0);
 		expect(loop.indexOf("requireAsset(edl, clip)")).toBeGreaterThan(skip);
 		const clips = code(`${ANDROID_MAIN}/export/OverlayClips.kt`);
