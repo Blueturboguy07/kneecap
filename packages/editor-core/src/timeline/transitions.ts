@@ -204,7 +204,7 @@ export function remapNominalTick({
 const FADE_CHANNEL_KEY = "opacity";
 
 /** 0.04 s: a finger puts the end of a text on a frame, not exactly on the end of the last clip. */
-const COVER_SLACK_TICKS = 4_800;
+export const COVER_SLACK_TICKS = 4_800;
 
 /**
  * Derive render-ready tracks from the authored ones: main-track clips move
@@ -290,14 +290,14 @@ export function applyTransitionsToSceneTracks({
 		windows,
 	});
 
-	// The fades make the film shorter than the row. What covers the row up to its end (a title over the whole video) ends with
-	// the last clip, or the film would go on with the title on black. What a person put behind the last clip stays, and a sound
-	// or a film keeps its own length.
+	// The fades make the film shorter than the row. What covers the row up to its end (a title over the whole video, or the
+	// music) ends with the last clip, or the film would go on in black. What a person put behind the last clip stays, and a
+	// film keeps its own length.
 	const rowEnd = Math.max(...visible.map((element) => element.startTime + element.duration));
 	const filmEnd = Math.max(...placements.map((p) => p.insertStartTicks + p.insertDurationTicks));
 	const durationFrom = (element: TimelineElement, startTime: number): MediaTime => {
 		const end = startTime + element.duration;
-		const covers = element.type !== "video" && element.type !== "audio" && startTime < filmEnd;
+		const covers = element.type !== "video" && startTime < filmEnd;
 		if (!covers || end <= filmEnd || element.startTime + element.duration > rowEnd + COVER_SLACK_TICKS) return element.duration;
 		return ticks(filmEnd - startTime);
 	};
