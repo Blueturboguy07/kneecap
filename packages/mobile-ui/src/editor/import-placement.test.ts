@@ -347,3 +347,30 @@ test("the captions of a faster clip stay with its words, and the captions after 
 		[2, 3, 2],
 	]);
 });
+
+// The caption over the cut kept its length, so it pushed each caption after it: they all came too late.
+test("Speed: a caption over the cut ends on the same picture, and the captions after it come with theirs", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 4, 5] });
+	putBeside({ tracks: { caption: [0, 1.5, 3, 4.5, 6, 7.5, 9, 10.5].map((start) => [`from ${start}`, start, 1.5]) } });
+	const times = () => editor.scenes.getActiveScene().tracks.overlay[0].elements.map((e) => [Number(e.startTime) / SECOND, Number(e.duration) / SECOND]);
+	speed({ clip: 1, rates: [2] });
+	expect(mainRow()).toEqual([[0, 4], [4, 2], [6, 5]]);
+	expect(times()).toEqual([[0, 1.5], [1.5, 1.5], [3, 1.25], [4.25, 0.75], [5, 0.75], [5.75, 1.25], [7, 1.5], [8.5, 1.5]]);
+	editor.command.undo();
+	speed({ clip: 1, rates: [0.5] });
+	expect(mainRow()).toEqual([[0, 4], [4, 8], [12, 5]]);
+	expect(times()).toEqual([[0, 1.5], [1.5, 1.5], [3, 2], [5, 3], [8, 3], [11, 2], [13, 1.5], [14.5, 1.5]]);
+});
+
+test("Speed back to normal in a project of 1.0.21 with a hole: each text is on its clip again", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 5] });
+	putBeside({ tracks: { text: [["one", 0, 4], ["two", 4, 5]] } });
+	const { id, elements } = editor.scenes.getActiveScene().tracks.main;
+	editor.timeline.updateElementRetime({ trackId: id, elementId: elements[0].id, retime: { rate: 2, maintainPitch: false } });
+	expect(mainRow()).toEqual([[0, 2], [4, 5]]);
+	speed({ clip: 0, rates: [1] });
+	expect(mainRow()).toEqual([[0, 4], [4, 5]]);
+	expect(beside()).toEqual({ one: 0, two: 4 });
+});

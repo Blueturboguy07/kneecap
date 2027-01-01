@@ -81,8 +81,9 @@ export function insertIntoMainTrack({
  * The scene with a new main row. Each text, caption, sound and layer moves together with the clip on which it starts. So
  * what starts on a clip that stays also stays, when it is longer than that clip too (a song below the whole film). When a
  * hole in the row closes, an element moves to the left only up to the end of the one before it in its track. When a clip
- * gets another length (Speed), what starts on it stays on the same picture, and a text or caption shows as long as that
- * picture: it gets shorter or longer with the clip. A sound or a film keeps its own length.
+ * gets another length (Speed), what starts on it stays on the same picture, and a text or caption ends on the same picture:
+ * it gets shorter or longer with the clip. A text or caption over a cut ends with its picture too when that comes earlier,
+ * so it does not push what comes after it. A sound or a film keeps its own length.
  */
 export function moveWithMainTrack({
 	tracks,
@@ -107,15 +108,18 @@ export function moveWithMainTrack({
 			return { from: clip.startTime - halfFrame, by, sameLength: duration === clip.duration };
 		})
 		.sort((a, b) => a.from - b.from);
+	const clipAt = (time: number) => row.filter(({ from }) => from < time).at(-1);
 	const move = <TTrack extends TimelineTrack>(track: TTrack): TTrack => {
 		const moved = new Map<string, TimelineElement>();
 		let last = { end: 0, by: 0 };
 		for (const element of [...track.elements].sort((a, b) => a.startTime - b.startTime)) {
 			const { startTime, duration } = element;
 			const end = startTime + duration;
-			const clip = row.filter(({ from }) => from < startTime).at(-1);
-			const by = Math.max(clip?.by(startTime) ?? 0, last.by - Math.max(0, startTime - last.end), -startTime);
-			const longer = !clip || clip.sameLength || isRetimableElement(element) ? 0 : clip.by(end) - clip.by(startTime);
+			const [first, final] = [clipAt(startTime), clipAt(end)];
+			const withClip = first?.by(startTime) ?? 0;
+			const by = Math.max(withClip, last.by - Math.max(0, startTime - last.end), -startTime);
+			const withPicture = isRetimableElement(element) ? 0 : (final?.by(end) ?? 0) - withClip;
+			const longer = first?.sameLength && final?.sameLength ? Math.min(0, withPicture) : withPicture;
 			if (by || longer) moved.set(element.id, withTimes({ element, startTime: startTime + by, duration: Math.max(1, duration + longer) }));
 			last = { end, by: by + longer };
 		}
