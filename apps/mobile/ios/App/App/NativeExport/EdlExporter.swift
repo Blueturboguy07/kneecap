@@ -156,6 +156,8 @@ public enum EdlExporter {
 	nonisolated(unsafe) static var patience = [10.0, 20.0]
 	/// For `verify-export-pipeline`: runs before each picture is read (the number of the try, the number of the picture).
 	nonisolated(unsafe) static var beforePicture: ((Int, Int) -> Void)?
+	/// For `verify-export-pipeline`: runs before a try that ended is cleaned up.
+	nonisolated(unsafe) static var beforeCancelWriting: (() -> Void)?
 
 	public static func export(
 		edl: EdlDocument,
@@ -185,12 +187,15 @@ public enum EdlExporter {
 		let progress = onProgress.map { ForwardProgress($0) }
 
 		// A try that stops starts again one time by itself. Each try has its own reader and writer and its own file.
+		if FileManager.default.fileExists(atPath: outputURL.path) { try FileManager.default.removeItem(at: outputURL) }
 		for (index, seconds) in patience.enumerated() {
+			let file = outputURL.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString)-\(outputURL.lastPathComponent)")
 			do {
 				try await writeFilm(
-					edl: edl, built: built, videoComposition: videoComposition, outputURL: outputURL, totalSeconds: totalSeconds,
+					edl: edl, built: built, videoComposition: videoComposition, outputURL: file, totalSeconds: totalSeconds,
 					handle: handle, attempt: index, patience: seconds, onProgress: { progress?($0) }
 				)
+				try FileManager.default.moveItem(at: file, to: outputURL)
 				break
 			} catch EdlExportError.stalled(let seconds) where index + 1 < patience.count {
 				print("[kneecap-export] no picture for \(seconds) s, starting again")
@@ -242,9 +247,6 @@ public enum EdlExporter {
 	) async throws {
 		let composition = built.composition
 
-		if FileManager.default.fileExists(atPath: outputURL.path) {
-			try FileManager.default.removeItem(at: outputURL)
-		}
 		try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
 		// --- Reader: pulls already-composited (transitions + overlays
@@ -434,15 +436,24 @@ public enum EdlExporter {
 				}
 			}
 		} catch {
-			writer.cancelWriting()
-			try? FileManager.default.removeItem(at: outputURL)
+			// When the video encoder of the system hangs, `cancelWriting` waits for ever too. So at most 1 s: then this try stays
+			// behind with its own file, and Cancel or the next try goes on.
+			try? await ExportWatch.run(patience: 1, handle: EdlExportHandle()) { _ in
+				beforeCancelWriting?()
+				writer.cancelWriting()
+				try? FileManager.default.removeItem(at: outputURL)
+			}
 			throw error
 		}
 
 		let (peakSeen, buffersSeen) = limiterStateLock.withLock { (limiterPeakSeen, limiterBuffersSeen) }
 		print("[kneecap-audio] limiter saw \(buffersSeen) buffer(s), peak \(peakSeen) (1.0 = full scale)")
 
-		await writer.finishWriting()
+		// A long film needs time here, so there is no limit; but Cancel ends this too.
+		try await ExportWatch.run(patience: 86_400, handle: handle) { watch in
+			await writer.finishWriting()
+			if watch.isOver { try? FileManager.default.removeItem(at: outputURL) }
+		}
 		if writer.status != .completed {
 			try? FileManager.default.removeItem(at: outputURL)
 			throw EdlExportError.writerFailed(writer.error.map { describe($0) } ?? "writer ended in status \(writer.status.rawValue)")

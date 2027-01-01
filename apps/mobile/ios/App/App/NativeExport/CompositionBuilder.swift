@@ -551,8 +551,10 @@ public enum CompositionBuilder {
 			let margin = CMTime(value: 1, timescale: 5)
 			let sourceMargin = CMTimeMultiplyByFloat64(margin, multiplier: range.duration.seconds / duration.seconds)
 			do {
+				// 48 kHz: with 8 to 22 kHz (a headset, an old film) there was up to 1 s of silence.
+				let settings = pcm(bits: 16).merging([AVSampleRateKey: 48_000]) { $1 }
 				let plain = try await write(
-					AVAssetReaderTrackOutput(track: track, outputSettings: pcm(bits: 16)), of: source,
+					AVAssetReaderTrackOutput(track: track, outputSettings: settings), of: source,
 					range: range, silence: sourceMargin, stopped: stopped
 				)
 				defer { try? FileManager.default.removeItem(at: plain.asset.url) }

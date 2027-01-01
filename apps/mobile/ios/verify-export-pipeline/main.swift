@@ -794,6 +794,32 @@ for speed in [2, 4, 5] {
 	let silence = try longestSilence(in: fastURL, from: 0.02, to: 4.0 / Double(speed) - 0.005)
 	check(silence < 0.01, "\(speed)x: the longest silence is \(String(format: "%.3f", silence)) s")
 }
+do {
+	// A sound with few samples for each second (a headset, an old film) had up to 1 s of silence at 4x.
+	let toneURL = workDir.appendingPathComponent("tone-16k.wav")
+	do {
+		let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+		let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000 * 12)!
+		buffer.frameLength = buffer.frameCapacity
+		for index in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][index] = 0.3 * sin(2 * .pi * 440 * Float(index % 16_000) / 16_000) }
+		try AVAudioFile(forWriting: toneURL, settings: format.settings).write(from: buffer)
+	}
+	var toneJson = edlJson
+	let tracks = edlJson["tracks"] as! [[String: Any]], assets = edlJson["assets"] as! [[String: Any]]
+	var main = tracks[0], sound = tracks[0], tone = assets[0]
+	tone["assetId"] = "tone"
+	var film = clipDict(id: "film", assetId: assets[0]["assetId"] as! String, start: t(0), duration: t(3.0), sourceStart: t(0), sourceEnd: t(3.0), speedNum: 1, speedDen: 1, volumeDb: 0, effects: [])
+	film["muted"] = true
+	main["clips"] = [film]
+	var clip = clipDict(id: "tone", assetId: "tone", start: t(0), duration: t(3.0), sourceStart: t(0), sourceEnd: t(12.0), speedNum: 4, speedDen: 1, volumeDb: 0, effects: [])
+	clip["kind"] = "audio"
+	sound.merge(["trackId": "sound", "kind": "audio", "trackType": "audio", "clips": [clip]]) { $1 }
+	toneJson.merge(["tracks": [main, sound], "assets": assets + [tone], "transitions": [] as [[String: Any]], "overlays": [] as [[String: Any]]]) { $1 }
+	let fixture = fixtureURL, url = workDir.appendingPathComponent("tone.mp4")
+	_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: toneJson), resolveAssetURL: { $0.assetId == "tone" ? toneURL : fixture }, outputURL: url)
+	let silence = try longestSilence(in: url, from: 0.02, to: 2.98)
+	check(silence < 0.01, "a sound of 16 kHz at 4x: the longest silence is \(String(format: "%.3f", silence)) s")
+}
 check(try soundFiles() == soundFilesBefore, "the sound files of the faster clips are gone after the export")
 
 // --- 18. The reader of AVFoundation can wait for a picture for ever. Here it waits on purpose. ---
@@ -844,7 +870,28 @@ do {
 	hold.signal()
 	hold.signal()
 
+	// When the video encoder hangs, `cancelWriting` waits for ever too. The second try and Cancel must not wait for it.
+	EdlExporter.beforeCancelWriting = { hold.wait() }
+	let afterEncoder = try await export(stopIn: [0]).get()
+	check(afterEncoder.durationMicros > 3_000_000 && FileManager.default.fileExists(atPath: stalledURL.path), "the second try also works when the first one cannot be cleaned up")
+	hold.signal()
+	hold.signal()
+	try await Task.sleep(nanoseconds: 500_000_000)
+	check(FileManager.default.fileExists(atPath: stalledURL.path), "the first try, when it ends late, does not delete the film of the second")
+	try FileManager.default.removeItem(at: stalledURL)
+
 	EdlExporter.patience = [60, 60]
+	let stuck = EdlExportHandle()
+	let stuckRun = Task { await export(stopIn: [0], handle: stuck) }
+	try await Task.sleep(nanoseconds: 2_000_000_000)
+	let pressedStuck = Date()
+	stuck.cancel()
+	if case .failure(EdlExportError.cancelled) = await stuckRun.value {} else { fail("Cancel must end an export that cannot be cleaned up") }
+	check(Date().timeIntervalSince(pressedStuck) < 2, "Cancel ends it in \(String(format: "%.2f", Date().timeIntervalSince(pressedStuck))) s when it cannot be cleaned up")
+	hold.signal()
+	hold.signal()
+	EdlExporter.beforeCancelWriting = nil
+
 	let handle = EdlExportHandle()
 	let running = Task { await export(stopIn: [0], handle: handle) }
 	try await Task.sleep(nanoseconds: 2_000_000_000)
