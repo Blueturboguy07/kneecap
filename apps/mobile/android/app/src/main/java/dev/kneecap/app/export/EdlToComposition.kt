@@ -23,6 +23,11 @@ import dev.kneecap.app.edl.EdlRational
 import dev.kneecap.app.edl.EdlTrackKind
 import dev.kneecap.app.edl.EdlTrackType
 import dev.kneecap.app.edl.EdlTransform
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.util.Base64
+import java.util.zip.CRC32
+import java.util.zip.DeflaterOutputStream
 
 /**
  * EDL v1 -> Media3 `Composition` (plan M9). THE deliverable of the
@@ -46,6 +51,9 @@ import dev.kneecap.app.edl.EdlTransform
  *                           hard-cut, in order. Always fully opaque. A clip
  *                           after a cross-fade starts here at the end of the
  *                           fade: the sequence above shows its first part.
+ *   next                 -> the background colour of the project as long as the
+ *                           film. Only when it is not black: the film is black
+ *                           where nothing lies.
  *   last N                -> the audio of the main track and of each
  *                           `audio`-kind track (video removed on every item):
  *                           one sequence, or more when clips lie over each
@@ -72,14 +80,35 @@ object EdlToComposition {
     private const val CLEAR_PNG =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAC0lEQVR42mNgQAcAABIAAeRVjecAAAAASUVORK5CYII="
 
+    /** 2 x 2 pixels of one colour (0xRRGGBB). */
+    internal fun pngOf(rgb: Int): String {
+        val pixel = byteArrayOf((rgb shr 16).toByte(), (rgb shr 8).toByte(), rgb.toByte())
+        val row = byteArrayOf(0) + pixel + pixel
+        val body = ByteArrayOutputStream()
+        DeflaterOutputStream(body).use { it.write(row + row) }
+        fun chunk(type: String, data: ByteArray): ByteArray {
+            val typed = type.toByteArray() + data
+            val crc = CRC32().apply { update(typed) }.value.toInt()
+            return ByteBuffer.allocate(typed.size + 8).putInt(data.size).put(typed).putInt(crc).array()
+        }
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) +
+            chunk("IHDR", byteArrayOf(0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0)) +
+            chunk("IDAT", body.toByteArray()) + chunk("IEND", ByteArray(0))
+        return "data:image/png;base64," + Base64.getEncoder().encodeToString(png)
+    }
+
+    /** The picture below everything: black, or the background colour of the project. */
+    private fun background(edl: Edl): EdlAsset =
+        if (edl.meta.backgroundRgb == 0) BLACK_ASSET else BLACK_ASSET.copy(sourceUri = pngOf(edl.meta.backgroundRgb))
+
     /** A project with only text or stickers has no photo or film, and media3 needs a picture below them:
-     *  a black photo as long as the project. Any other project stays as it is. */
+     *  the background as long as the project. Any other project stays as it is. */
     internal fun withPictureBelow(edl: Edl): Edl {
         val main = edl.mainTrack() ?: return edl
         val endTicks = timelineEndTicks(edl)
         if (endTicks <= 0 || main.clips.any { it.kind == "video" || it.kind == "image" }) return edl
         return edl.copy(
-            assets = edl.assets + BLACK_ASSET,
+            assets = edl.assets + background(edl),
             tracks = edl.tracks.map { if (it === main) it.copy(clips = listOf(blackClip(endTicks))) else it },
         )
     }
@@ -153,7 +182,7 @@ object EdlToComposition {
         // `meta.durationTicks`, so a stale meta value cannot cut a tail short.
         val mainEndTicks = mainClips.maxOf { it.startTicks + it.durationTicks }
         val projectEndTicks = maxOf(timelineEndTicks(edl), mainEndTicks)
-        /** A black or clear picture in the size of the film. Not `addGap`: its pictures are 16 x 16, and media3 1.11
+        /** The background or a clear picture in the size of the film. Not `addGap`: its pictures are 16 x 16, and media3 1.11
          *  throws away the pictures that wait for the compositor when the size changes inside a sequence
          *  (`TexturePool.ensureConfigured`). The last picture of a fade was then the clip below it: a flash. */
         fun still(asset: EdlAsset, ticks: Long) = buildEditedMediaItem(
@@ -169,6 +198,13 @@ object EdlToComposition {
             removeAudio = true,
         )
         val frameTicks = tps / outputFrameRate
+        // Over another colour than black a partly clear clip needs real alpha: then the compositor has its opacity.
+        val coloured = edl.meta.backgroundRgb != 0
+        fun opacityAt(clip: EdlClip, timeUs: Long): Float {
+            val localTicks = KeyframeEvaluator.localTicks(timeUs, us(clip.startTicks), tps, clip.durationTicks)
+            return KeyframeEvaluator.resolveOpacity(clip.opacity, KeyframeEvaluator.visualChannels(clip), localTicks)
+                .coerceIn(0.0, 1.0).toFloat()
+        }
 
         // The pictures above the main row, from the bottom to the top, each with its opacity at a time of the film.
         val above = mutableListOf<Pair<EditedMediaItemSequence, (Long) -> Float>>()
@@ -207,6 +243,7 @@ object EdlToComposition {
         // exception, then a released-audio-input crash at 54%.
         var baseSeqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
         val fades = FilmTimes.fades(edl)
+        fun fadeInTicks(index: Int): Long = mainClips.getOrNull(index - 1)?.let { fades[it.clipId] } ?: 0L
         for ((index, clip) in mainClips.withIndex()) {
             baseSeqBuilder = baseSeqBuilder.addItem(
                 buildEditedMediaItem(
@@ -219,19 +256,20 @@ object EdlToComposition {
                     frameRate = outputFrameRate,
                     outputWidth = edl.output.resolutionWidth,
                     outputHeight = edl.output.resolutionHeight,
-                    fadeInTicks = mainClips.getOrNull(index - 1)?.let { fades[it.clipId] } ?: 0L,
+                    fadeInTicks = fadeInTicks(index),
+                    applyOpacity = !coloured,
                     // Video only — the main track's audio rides its own
                     // sequence (see "audio sequences" below).
                     removeAudio = true,
                 ),
             )
         }
-        // Black tail. Without it the video stream simply STOPS at the last
+        // The tail. Without it the video stream simply STOPS at the last
         // main clip while the overlays (and the audio) run on — an export
         // whose captions ran past the final clip lost them entirely, and the
         // file ended up with a 9s video track under a 11.9s audio track.
         if (projectEndTicks - mainEndTicks >= frameTicks) {
-            baseSeqBuilder = baseSeqBuilder.addItem(still(BLACK_ASSET, projectEndTicks - mainEndTicks))
+            baseSeqBuilder = baseSeqBuilder.addItem(still(background(edl), projectEndTicks - mainEndTicks))
         }
 
         // -- the cross-fades ---------------------------------------------------
@@ -293,9 +331,12 @@ object EdlToComposition {
                         outputHeight = edl.output.resolutionHeight,
                         // The sound of both clips is in the audio sequences below.
                         removeAudio = true,
+                        applyOpacity = !coloured,
                     )
                 },
-                opacity = { head, timeUs -> TransitionAlphaMath.alphaAt(windows.getValue(head.clipId), timeUs) },
+                opacity = { head, timeUs ->
+                    TransitionAlphaMath.alphaAt(windows.getValue(head.clipId), timeUs) * if (coloured) opacityAt(head, timeUs) else 1f
+                },
             )
         }
 
@@ -326,11 +367,7 @@ object EdlToComposition {
                             applyOpacity = false,
                         )
                     },
-                    opacity = { clip, timeUs ->
-                        val localTicks = KeyframeEvaluator.localTicks(timeUs, us(clip.startTicks), tps, clip.durationTicks)
-                        KeyframeEvaluator.resolveOpacity(clip.opacity, KeyframeEvaluator.visualChannels(clip), localTicks)
-                            .coerceIn(0.0, 1.0).toFloat()
-                    },
+                    opacity = ::opacityAt,
                 )
             }
         }
@@ -338,7 +375,7 @@ object EdlToComposition {
         // -- all the pictures, from the top to the bottom (see the class doc) --
         val opacities = mutableListOf<(Long) -> Float>()
         val sequences = mutableListOf<EditedMediaItemSequence>()
-        if (above.isNotEmpty()) {
+        if (above.isNotEmpty() || coloured) {
             val clear = buildEditedMediaItem(
                 clip = blackClip(projectEndTicks),
                 asset = BLACK_ASSET,
@@ -357,6 +394,15 @@ object EdlToComposition {
             }
         }
         sequences.add(baseSeqBuilder.build())
+        if (coloured) {
+            opacities.add { timeUs ->
+                mainClips.filterIndexed { i, clip -> us(clip.startTicks + fadeInTicks(i)) <= timeUs + 1_000 }
+                    .lastOrNull()?.let { opacityAt(it, timeUs) } ?: 1f
+            }
+            sequences.add(
+                EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(still(background(edl), projectEndTicks)).build(),
+            )
+        }
 
         // -- audio sequences ---------------------------------------------------
         // ALL audio — the main track's own clip audio included — travels in
@@ -471,7 +517,7 @@ object EdlToComposition {
         // export at all (caught on the emulator; the audio-only sequences
         // do not make the graph multi-input).
         val builder = Composition.Builder(sequences)
-        if (above.isNotEmpty()) {
+        if (opacities.isNotEmpty()) {
             builder.setVideoCompositorSettings(compositorSettings)
         }
         return builder
@@ -515,7 +561,7 @@ object EdlToComposition {
         outputHeight: Int = 0,
         /** The first part of the clip that a cross-fade sequence shows: this item starts after it. */
         fadeInTicks: Long = 0L,
-        /** False when the compositor owns this item's opacity (a layer). */
+        /** False when the compositor owns this item's opacity (a layer, or a clip over a coloured background). */
         applyOpacity: Boolean = true,
     ): EditedMediaItem {
         if (clip.hasMasks) {
@@ -539,6 +585,7 @@ object EdlToComposition {
 
         val sourceUri = requireNotNull(asset.sourceUri) // requireAsset() already guaranteed non-null.
         val isImage = clip.kind == "image" || asset.kind == EdlAssetKind.IMAGE
+        val ownPicture = sourceUri.startsWith("data:image/png")
 
         val mediaItemBuilder = MediaItem.Builder().setUri(sourceUri)
         if (isImage) {
@@ -553,7 +600,7 @@ object EdlToComposition {
             // to emit across that span.
             mediaItemBuilder.setImageDurationMs(us(clip.durationTicks - fadeInTicks) / 1_000)
             // Media3 reads the kind of a picture from the end of its file name; this one has none.
-            if (sourceUri == BLACK_PNG || sourceUri == CLEAR_PNG) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
+            if (ownPicture) mediaItemBuilder.setMimeType(MimeTypes.IMAGE_PNG)
         } else {
             mediaItemBuilder.setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
@@ -593,7 +640,8 @@ object EdlToComposition {
                 Presentation.createForWidthAndHeight(
                     outputWidth,
                     outputHeight,
-                    Presentation.LAYOUT_SCALE_TO_FIT,
+                    // The background and the clear picture are square, and they fill the film.
+                    if (ownPicture) Presentation.LAYOUT_STRETCH_TO_FIT else Presentation.LAYOUT_SCALE_TO_FIT,
                 ),
             )
         }

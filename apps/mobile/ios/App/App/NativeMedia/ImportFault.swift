@@ -33,7 +33,8 @@ public enum ImportFault {
 		// mediaServicesWereReset: macOS has no names for them).
 		case (AVFoundationErrorDomain, -11847), (AVFoundationErrorDomain, -11819):
 			return "stopped"
-		case (AVFoundationErrorDomain, AVError.fileFormatNotRecognized.rawValue),
+		// -11880 (invalidSampleCursor) is a film that is cut off: its list names samples that are not there.
+		case (AVFoundationErrorDomain, AVError.fileFormatNotRecognized.rawValue), (AVFoundationErrorDomain, -11880),
 		     (AVFoundationErrorDomain, AVError.fileFailedToParse.rawValue),
 		     (AVFoundationErrorDomain, AVError.decodeFailed.rawValue),
 		     (AVFoundationErrorDomain, AVError.decoderNotFound.rawValue):

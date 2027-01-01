@@ -159,6 +159,9 @@ public enum EdlExporter {
 	nonisolated(unsafe) static var beforePicture: ((Int, Int) -> Void)?
 	/// For `verify-export-pipeline`: the same for the sound.
 	nonisolated(unsafe) static var beforeSound: ((Int, Int) -> Void)?
+	/// For `verify-export-pipeline`: runs before the small films are made, and before the writer of a film starts.
+	nonisolated(unsafe) static var beforeBuild: (() -> Void)?
+	nonisolated(unsafe) static var beforeStart: ((Int) -> Void)?
 	/// For `verify-export-pipeline`: runs before a try that ended is cleaned up.
 	nonisolated(unsafe) static var beforeCancelWriting: (() -> Void)?
 
@@ -174,7 +177,7 @@ public enum EdlExporter {
 			throw EdlExportError.unsupportedContainer(edl.output.container)
 		}
 
-		let built = try await CompositionBuilder.build(edl: edl, resolveAssetURL: resolveAssetURL, isCancelled: { handle.isCancelled })
+		let built = try await build(edl: edl, resolveAssetURL: resolveAssetURL, handle: handle)
 		defer { for file in built.temporaryFiles { try? FileManager.default.removeItem(at: file) } }
 		if handle.isCancelled { throw EdlExportError.cancelled }
 		// `built.remappedEdl`, NOT `edl` — see `VideoCompositionBuilder
@@ -235,6 +238,29 @@ public enum EdlExporter {
 			height: probed.height,
 			hasAudio: probed.hasAudio
 		)
+	}
+
+	/// The project as one composition. This first writes small films (black below photos, the sound of faster clips), and they
+	/// wait when the encoder is busy. Cancel does not wait for them.
+	private static func build(
+		edl: EdlDocument, resolveAssetURL: @escaping (EdlAsset) -> URL?, handle: EdlExportHandle
+	) async throws -> BuiltComposition {
+		final class Box: @unchecked Sendable { var built: BuiltComposition? }
+		let box = Box()
+		func removeFiles(of built: BuiltComposition?) {
+			for file in built?.temporaryFiles ?? [] { try? FileManager.default.removeItem(at: file) }
+		}
+		do {
+			try await ExportWatch.run(patience: .infinity, handle: handle) { watch in
+				beforeBuild?()
+				let built = try await CompositionBuilder.build(edl: edl, resolveAssetURL: resolveAssetURL, isCancelled: { handle.isCancelled })
+				if watch.write({ box.built = built; return true }) == nil { removeFiles(of: built) }
+			}
+		} catch {
+			removeFiles(of: box.built)
+			throw error
+		}
+		return box.built!
 	}
 
 	/// One try: reads the composed pictures and the mixed sound, and writes the film.
@@ -380,14 +406,6 @@ public enum EdlExporter {
 		let limiter = LookaheadLimiter(sampleRate: 44100)
 		limiterStateLock.withLock { limiterPeakSeen = 0; limiterBuffersSeen = 0 }
 
-		guard reader.startReading() else {
-			throw EdlExportError.readerFailed(describe(reader.error))
-		}
-		guard writer.startWriting() else {
-			throw EdlExportError.writerFailed(describe(writer.error))
-		}
-		writer.startSession(atSourceTime: .zero)
-
 		do {
 			// CONCURRENTLY, not sequentially — unlike `ProxyTranscoder`'s
 			// plain `AVAssetReaderTrackOutput`s (which really can be
@@ -408,6 +426,14 @@ public enum EdlExporter {
 				// Here and not where the try ends: AVFoundation crashes when a reader is cancelled while a thread still waits in it. So
 				// a reader that hangs for ever stays as it is, with its thread, and the next try has a new one.
 				defer { if reader.status == .reading { reader.cancelReading() } }
+				guard reader.startReading() else {
+					throw EdlExportError.readerFailed(describe(reader.error))
+				}
+				beforeStart?(attempt)
+				guard writer.startWriting() else {
+					throw EdlExportError.writerFailed(describe(writer.error))
+				}
+				guard watch.write({ writer.startSession(atSourceTime: .zero); return true }) != nil else { return discard(writer) }
 				try await withThrowingTaskGroup(of: Void.self) { group in
 					group.addTask {
 						try await runPhase(
@@ -451,8 +477,7 @@ public enum EdlExporter {
 				await withCheckedContinuation { done in
 					DispatchQueue(label: "app.kneecap.export.cleanup").async {
 						beforeCancelWriting?()
-						writer.cancelWriting()
-						try? FileManager.default.removeItem(at: outputURL)
+						discard(writer)
 						done.resume()
 					}
 				}
@@ -472,6 +497,14 @@ public enum EdlExporter {
 			try? FileManager.default.removeItem(at: outputURL)
 			throw EdlExportError.writerFailed(writer.error.map { describe($0) } ?? "writer ended in status \(writer.status.rawValue)")
 		}
+	}
+
+	/// Ends a try and removes its file. AVFoundation crashes when a writer is cancelled before it has started.
+	private static func discard(_ writer: AVAssetWriter) {
+		objc_sync_enter(writer)
+		defer { objc_sync_exit(writer) }
+		if writer.status == .writing { writer.cancelWriting() }
+		try? FileManager.default.removeItem(at: writer.outputURL)
 	}
 
 	/// Error text with its domain and code, plus the underlying code when

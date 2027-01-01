@@ -109,6 +109,8 @@ public enum CompositionBuilder {
 
 		// Puts the sound of a clip into its lane. The sound of a faster clip comes from a file of its own (see `FasterSound`).
 		var temporaryFiles: [URL] = []
+		var isBuilt = false
+		defer { if !isBuilt { for file in temporaryFiles { try? FileManager.default.removeItem(at: file) } } }
 		func insertSound(
 			_ range: CMTimeRange, of track: AVAssetTrack, in asset: AVURLAsset, for clip: EdlClip,
 			into lane: AudioLane.Track, at start: CMTime, duration: CMTime
@@ -402,7 +404,7 @@ public enum CompositionBuilder {
 			// background frames at the filler's cadence, so a 30 fps filler
 			// gave a 60 fps export only 30 still frames per second.
 			let filler = try await Self.blackFillerAsset(
-				frameDuration: EdlTime.frameDuration(fps: edl.output.fps)
+				frameDuration: EdlTime.frameDuration(fps: edl.output.fps), stopped: isCancelled
 			)
 			let fillerTracks = try await filler.load(.tracks)
 			guard let fillerTrack = fillerTracks.first(where: { $0.mediaType == .video }) else {
@@ -493,6 +495,7 @@ public enum CompositionBuilder {
 			output: edl.output
 		)
 
+		isBuilt = true
 		return BuiltComposition(
 			composition: composition,
 			totalDurationTicks: totalDurationTicks,
@@ -706,7 +709,9 @@ public enum CompositionBuilder {
 		cachedFillerURLs[key] = url
 	}
 
-	static func blackFillerAsset(frameDuration requested: CMTime = CMTime(value: 1, timescale: 30)) async throws -> AVURLAsset {
+	static func blackFillerAsset(
+		frameDuration requested: CMTime = CMTime(value: 1, timescale: 30), stopped: () -> Bool = { false }
+	) async throws -> AVURLAsset {
 		// Any frame duration from 1/240 s to 1 s; anything else falls back to 30 fps.
 		let frameDuration: CMTime =
 			requested.isValid && requested.isNumeric && requested.seconds >= 1.0 / 240 && requested.seconds <= 1
@@ -718,9 +723,8 @@ public enum CompositionBuilder {
 		if let cached = cachedFillerURL(key: key), FileManager.default.fileExists(atPath: cached.path) {
 			return AVURLAsset(url: cached)
 		}
-		let url = FileManager.default.temporaryDirectory
-			.appendingPathComponent("kneecap-black-filler-\(ProcessInfo.processInfo.processIdentifier)-\(key).mp4")
-		try? FileManager.default.removeItem(at: url)
+		// A name of its own: an export that was cancelled can still write its filler when the next one starts.
+		let url = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-black-filler-\(UUID().uuidString)-\(key).mp4")
 
 		let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
 		let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -761,6 +765,11 @@ public enum CompositionBuilder {
 		// composed-frame cadence follows source sample timing.
 		for frame in 0..<frameCount {
 			while !input.isReadyForMoreMediaData {
+				if stopped() {
+					writer.cancelWriting()
+					throw EdlExportError.cancelled
+				}
+				guard writer.status == .writing else { throw writer.error ?? CompositionBuilderError.noMainTrack }
 				try await Task.sleep(nanoseconds: 5_000_000)
 			}
 			let time = CMTimeMultiply(frameDuration, multiplier: Int32(frame))
