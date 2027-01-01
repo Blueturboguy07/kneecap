@@ -364,6 +364,9 @@ export interface NativeBridge {
 		 *  export cannot drift. Omitted (older callers, the standalone
 		 *  verify harness) → the native CoreText path still applies. */
 		overlayFrames?: ExportOverlayFrame[];
+		/** Cancel. `.return()` on the generator also cancels, but only when
+		 *  the next event comes, and an export that stopped sends none. */
+		signal?: AbortSignal;
 	}): AsyncGenerator<ExportProgress>;
 	/**
 	 * The export sheet's result block (1.0.5). `uri` is the `outputUri` of

@@ -157,6 +157,8 @@ public enum EdlExporter {
 	nonisolated(unsafe) static var patience = [30.0, .infinity]
 	/// For `verify-export-pipeline`: runs before each picture is read (the number of the try, the number of the picture).
 	nonisolated(unsafe) static var beforePicture: ((Int, Int) -> Void)?
+	/// For `verify-export-pipeline`: the same for the sound.
+	nonisolated(unsafe) static var beforeSound: ((Int, Int) -> Void)?
 	/// For `verify-export-pipeline`: runs before a try that ended is cleaned up.
 	nonisolated(unsafe) static var beforeCancelWriting: (() -> Void)?
 
@@ -190,6 +192,7 @@ public enum EdlExporter {
 		// A try that stops starts again one time by itself. Each try has its own reader and writer and its own file.
 		if FileManager.default.fileExists(atPath: outputURL.path) { try FileManager.default.removeItem(at: outputURL) }
 		for (index, seconds) in patience.enumerated() {
+			if handle.isCancelled { throw EdlExportError.cancelled }
 			let file = outputURL.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString)-\(outputURL.lastPathComponent)")
 			do {
 				try await writeFilm(
@@ -372,7 +375,10 @@ public enum EdlExporter {
 
 		print("[kneecap-export] reader: \(videoTracks.count) video track(s), \(audioOutput == nil ? 0 : audioTracks.count) audio track(s) mixed")
 
-		resetLimiter()
+		// The limiter is stateful across the whole stream (an export is one continuous signal). Each try has its own: a thread of
+		// an old try that came back late crashed the next one when they shared it. 44100 matches AVSampleRateKey above.
+		let limiter = LookaheadLimiter(sampleRate: 44100)
+		limiterStateLock.withLock { limiterPeakSeen = 0; limiterBuffersSeen = 0 }
 
 		guard reader.startReading() else {
 			throw EdlExportError.readerFailed(describe(reader.error))
@@ -424,7 +430,8 @@ public enum EdlExporter {
 								readerOutput: audioOutput,
 								writer: writer,
 								writerInput: audioWriterInput,
-								isAudio: true,
+								limiter: limiter,
+								beforeRead: { beforeSound?(attempt, $0) },
 								watch: watch,
 								queueLabel: "app.kneecap.export.audio",
 								progressWeight: nil,
@@ -438,11 +445,17 @@ public enum EdlExporter {
 			}
 		} catch {
 			// When the video encoder of the system hangs, `cancelWriting` waits for ever too. So at most 1 s: then this try stays
-			// behind with its own file, and Cancel or the next try goes on.
+			// behind with its own file, and Cancel or the next try goes on. It waits on a queue of its own: Swift has one thread for
+			// each processor, and when each of them waits here, nothing in the app goes on.
 			try? await ExportWatch.run(patience: 1, handle: EdlExportHandle()) { _ in
-				beforeCancelWriting?()
-				writer.cancelWriting()
-				try? FileManager.default.removeItem(at: outputURL)
+				await withCheckedContinuation { done in
+					DispatchQueue(label: "app.kneecap.export.cleanup").async {
+						beforeCancelWriting?()
+						writer.cancelWriting()
+						try? FileManager.default.removeItem(at: outputURL)
+						done.resume()
+					}
+				}
 			}
 			throw error
 		}
@@ -589,7 +602,7 @@ public enum EdlExporter {
 	}
 
 	/// Applies the export's limiter to one decoded float PCM buffer.
-	static func softLimit(sampleBuffer: CMSampleBuffer) {
+	static func softLimit(sampleBuffer: CMSampleBuffer, limiter: LookaheadLimiter) {
 		guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
 		var lengthAtOffset = 0
 		var totalLength = 0
@@ -605,21 +618,12 @@ public enum EdlExporter {
 		let count = totalLength / MemoryLayout<Float>.size
 		var observedPeak: Float = 0
 
-		limiterStateLock.lock()
-		if activeLimiter == nil {
-			// 44100 matches the reader's AVSampleRateKey above. The limiter is
-			// stateful across the whole stream (an export is one continuous
-			// signal), and the sample interleaving is irrelevant to it: a peak
-			// in either channel pulls both down together, which is what keeps
-			// the stereo image from wandering under gain reduction.
-			activeLimiter = LookaheadLimiter(sampleRate: 44100)
-		}
-		let limiter = activeLimiter
-		limiterStateLock.unlock()
-
+		// The sample interleaving is irrelevant to the limiter: a peak in
+		// either channel pulls both down together, which is what keeps the
+		// stereo image from wandering under gain reduction.
 		pointer.withMemoryRebound(to: Float.self, capacity: count) { samples in
 			for index in 0..<count { observedPeak = max(observedPeak, abs(samples[index])) }
-			limiter?.process(samples: samples, count: count)
+			limiter.process(samples: samples, count: count)
 		}
 
 		limiterStateLock.lock()
@@ -628,17 +632,6 @@ public enum EdlExporter {
 		limiterStateLock.unlock()
 	}
 
-	/// Fresh limiter state per export — leftover gain reduction from a
-	/// previous run would duck the first second of the next one.
-	static func resetLimiter() {
-		limiterStateLock.lock()
-		activeLimiter = nil
-		limiterPeakSeen = 0
-		limiterBuffersSeen = 0
-		limiterStateLock.unlock()
-	}
-
-	nonisolated(unsafe) static var activeLimiter: LookaheadLimiter?
 	static let limiterStateLock = NSLock()
 
 	nonisolated(unsafe) static var limiterPeakSeen: Float = 0
@@ -649,7 +642,7 @@ public enum EdlExporter {
 		readerOutput: AVAssetReaderOutput,
 		writer: AVAssetWriter,
 		writerInput: AVAssetWriterInput,
-		isAudio: Bool = false,
+		limiter: LookaheadLimiter? = nil,
 		beforeRead: ((Int) -> Void)? = nil,
 		watch: ExportWatch,
 		queueLabel: String,
@@ -670,7 +663,7 @@ public enum EdlExporter {
 				if reader.status == .failed { throw EdlExportError.readerFailed(describe(reader.error)) }
 				return false
 			}
-			if isAudio { softLimit(sampleBuffer: sampleBuffer) }
+			if let limiter { softLimit(sampleBuffer: sampleBuffer, limiter: limiter) }
 			guard let written = watch.write({ writerInput.append(sampleBuffer) }) else { return false }
 			guard written else {
 				throw EdlExportError.writerFailed("append failed: \(describe(writer.error))")

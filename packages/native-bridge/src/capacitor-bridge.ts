@@ -614,9 +614,11 @@ export function createCapacitorBridge({
 		async *exportProject({
 			edl,
 			overlayFrames,
+			signal,
 		}: {
 			edl: Edl;
 			overlayFrames?: ExportOverlayFrame[];
+			signal?: AbortSignal;
 		}): AsyncGenerator<ExportProgress> {
 			const exportId = generateExportId();
 			// Subscribe BEFORE triggering the native call — same race
@@ -640,6 +642,10 @@ export function createCapacitorBridge({
 				await events.return(undefined);
 				throw toNativeBridgeError({ err, method: "exportProject" });
 			}
+
+			const cancel = () => plugin.exportCancel({ exportId }).catch(() => {});
+			signal?.addEventListener("abort", cancel);
+			if (signal?.aborted) void cancel();
 
 			// A `try/finally` here, not just in `events`'s own generator
 			// (`subscribeToEvents`'s `drain()`, which only tears down the
@@ -671,11 +677,11 @@ export function createCapacitorBridge({
 					};
 				}
 			} finally {
-				if (!reachedTerminalStage) {
+				if (!reachedTerminalStage && !signal?.aborted) {
 					// Best-effort — the export may already have finished between
 					// the last event and this cleanup running, and both natives
 					// document a post-terminal cancel as a no-op.
-					await plugin.exportCancel({ exportId }).catch(() => {});
+					await cancel();
 				}
 			}
 		},

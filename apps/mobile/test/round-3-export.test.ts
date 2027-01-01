@@ -103,7 +103,7 @@ describe("HIGH 1: the overlay frames draw stickers and graphics", () => {
 		expect(helper).toContain('track.type === "graphic"');
 		expect(helper).toContain("!track.hidden");
 		expect(helper).toContain("!element.hidden");
-		const prerender = between(sheet, "overlayFrames = await renderOverlayFrames({", "const generator = bridge.exportProject({ edl, overlayFrames });");
+		const prerender = between(sheet, "overlayFrames = await renderOverlayFrames({", "bridge.exportProject({ edl, overlayFrames");
 		const caught = between(prerender, "} catch (error) {", 'console.warn("overlay prerender failed');
 		expect(caught).toMatch(/if \(hasVisibleStickersOrGraphics\(editor\.scenes\.getActiveScene\(\)\.tracks\)\) \{\s*failExport\(error\);\s*return;\s*\}/);
 		expect(prerender).toMatch(/overlayFrames\.length === 0 &&\s*hasVisibleStickersOrGraphics\(editor\.scenes\.getActiveScene\(\)\.tracks\)/);

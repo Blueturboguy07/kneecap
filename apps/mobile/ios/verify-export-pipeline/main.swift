@@ -878,6 +878,16 @@ do {
 	hold.signal()
 	hold.signal()
 
+	// The sound thread of the first try comes back while the second try writes its sound: it must not touch that sound.
+	let soundRead = Progress()
+	EdlExporter.beforeSound = { attempt, sample in
+		if attempt == 1 { soundRead.add(Double(sample)) } else if sample == 8 { while soundRead.all.count < 12 { usleep(200) } }
+	}
+	let afterSound = await export(stopIn: [0])
+	check((try? afterSound.get()) != nil, "the sound of the first try comes back late: the second try goes on")
+	EdlExporter.beforeSound = nil
+	hold.signal()
+
 	// When the video encoder hangs, `cancelWriting` waits for ever too. The second try and Cancel must not wait for it.
 	EdlExporter.beforeCancelWriting = { hold.wait() }
 	let afterEncoder = try await export(stopIn: [0]).get()
@@ -898,6 +908,26 @@ do {
 	check(Date().timeIntervalSince(pressedStuck) < 2, "Cancel ends it in \(String(format: "%.2f", Date().timeIntervalSince(pressedStuck))) s when it cannot be cleaned up")
 	hold.signal()
 	hold.signal()
+
+	// More exports than processors that cannot be cleaned up: Swift has one thread for each processor, and Cancel needs one.
+	let many = ProcessInfo.processInfo.activeProcessorCount + 1
+	let all = EdlExportHandle()
+	let manyDone = Progress(), gate = DispatchSemaphore(value: 0)
+	EdlExporter.beforePicture = { _, picture in if picture == 20 { gate.wait() } }
+	EdlExporter.beforeCancelWriting = { gate.wait() }
+	for number in 0..<many {
+		Task.detached {
+			_ = try? await EdlExporter.export(edl: edl, resolveAssetURL: { _ in fixture }, outputURL: workDir.appendingPathComponent("many-\(number).mp4"), handle: all)
+			manyDone.add(1)
+		}
+	}
+	try await Task.sleep(nanoseconds: 4_000_000_000)
+	DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if manyDone.all.count < many { fail("Cancel ended only \(manyDone.all.count) of \(many) exports that cannot be cleaned up") } }
+	all.cancel()
+	while manyDone.all.count < many { try await Task.sleep(nanoseconds: 50_000_000) }
+	check(true, "Cancel ends \(many) exports at the same time when none can be cleaned up")
+	for _ in 0..<(2 * many) { gate.signal() }
+	try await Task.sleep(nanoseconds: 500_000_000)
 	EdlExporter.beforeCancelWriting = nil
 
 	let handle = EdlExportHandle()
