@@ -442,6 +442,19 @@
 	inset: 0;
 }
 
+/* On an empty video: what to do. */
+.cc-preview-stage__hint {
+	position: absolute;
+	inset: 58% 0 auto; /* below the handles of a text without words */
+	margin: 0;
+	padding: 0 var(--cc-space-2);
+	font-size: var(--cc-text-label);
+	line-height: 1.4;
+	text-align: center;
+	color: #8a8a8a; /* to read on a black and on a white background */
+	pointer-events: none;
+}
+
 /* Transient chrome-level error strip (tap to dismiss). */
 .cc-chrome-error {
 	position: fixed;

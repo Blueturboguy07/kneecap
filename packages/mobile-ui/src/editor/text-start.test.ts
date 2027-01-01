@@ -3,7 +3,7 @@ import { EditorCore } from "@kneecap/editor-core";
 import { getExportSize } from "@kneecap/editor-core/edl";
 import { FONT_SIZE_SCALE_REFERENCE } from "@kneecap/editor-core/text/typography";
 import { fakeIndexedDB } from "../../../editor-core/src/services/storage/__tests__/fake-indexeddb";
-import { createTextProject, insertTextElement, setExportResolution } from "./actions";
+import { createTextProject, insertTextElement, isVideoEmpty, setElementParam, setExportResolution } from "./actions";
 
 const real = globalThis.indexedDB;
 beforeEach(() => {
@@ -38,6 +38,19 @@ test("Start with text makes a tall project, and its text fits the width", async 
 	editor.command.undo();
 	expect(editor.command.canUndo()).toBe(false);
 	expect(editor.project.getActive().settings.canvasSize).toEqual({ width: 1080, height: 1920 });
+});
+
+test("a video without clips, sounds and words is empty: the editor says it and does not export a black film", async () => {
+	const editor = EditorCore.getInstance();
+	const isEmpty = () => isVideoEmpty(editor.scenes.getActiveScene().tracks);
+	await editor.project.createNewProject({ name: "Project 1" });
+	expect(isEmpty()).toBe(true);
+	const ref = insertTextElement({ editor, content: "Hello" });
+	expect(isEmpty()).toBe(false);
+	if (ref) setElementParam({ editor, ref, key: "content", value: " \n" });
+	expect(isEmpty()).toBe(true);
+	editor.command.undo();
+	expect(isEmpty()).toBe(false);
 });
 
 test("an empty New project stays wide until its first film comes in", async () => {

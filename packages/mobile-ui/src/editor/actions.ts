@@ -144,6 +144,13 @@ export function getElement({
 	return track?.elements.find((el) => el.id === ref.elementId) ?? null;
 }
 
+/** Nothing to see and nothing to hear: no clip, no sound, and only texts without words. */
+export function isVideoEmpty({ main, overlay, audio }: SceneTracks): boolean {
+	return [main, ...overlay, ...audio]
+		.flatMap((track): TimelineElement[] => track.elements)
+		.every((element) => element.type === "text" && !String(element.params.content ?? "").trim());
+}
+
 // -------------------------------- selection ---------------------------------
 
 export function selectElement({ editor, ref }: { editor: EditorCore; ref: ElementRef | null }): void {
