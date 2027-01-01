@@ -949,6 +949,35 @@ do {
 	hold.signal()
 	// The threads that waited come back now. They must not touch the writer that is gone.
 	try await Task.sleep(nanoseconds: 500_000_000)
+
+	// The steps before the first picture can wait too: the black film below photos, the sound of a faster clip (up to 1.0.25
+	// Cancel waited for them), and the start of the writer.
+	for (step, wait) in [("the small films", { EdlExporter.beforeBuild = $0 }), ("the start", { stop in EdlExporter.beforeStart = { if $0 == 0 { stop() } } })]
+		as [(String, (@escaping () -> Void) -> Void)] {
+		let before = try soundFiles(), pressedAt = Progress(), early = EdlExportHandle()
+		wait { hold.wait() }
+		let waiting = Task { await export(stopIn: [], handle: early) }
+		try await Task.sleep(nanoseconds: 1_000_000_000)
+		let pressedEarly = Date()
+		early.cancel()
+		DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if pressedAt.all.isEmpty { fail("Cancel waits for \(step)") } }
+		if case .failure(EdlExportError.cancelled) = await waiting.value {} else { fail("Cancel must end an export that waits for \(step)") }
+		pressedAt.add(Date().timeIntervalSince(pressedEarly))
+		check(pressedAt.all[0] < 1, "Cancel ends an export that waits for \(step) in \(String(format: "%.2f", pressedAt.all[0])) s")
+		hold.signal()
+		try await Task.sleep(nanoseconds: 1_500_000_000)
+		let left = try FileManager.default.contentsOfDirectory(atPath: workDir.path).filter { $0.hasSuffix("stalled.mp4") }
+		check(try soundFiles() == before && left.isEmpty, "the step that comes back late leaves no file \(left)")
+	}
+	EdlExporter.beforeBuild = nil
+	EdlExporter.patience = [1, .infinity]
+	let afterStart = await export(stopIn: [])
+	check((try? afterStart.get()) != nil, "when the writer does not start, the second try writes the film")
+	hold.signal()
+	try await Task.sleep(nanoseconds: 500_000_000)
+	check(FileManager.default.fileExists(atPath: stalledURL.path), "the writer that starts late does not delete the film of the second try")
+	try FileManager.default.removeItem(at: stalledURL)
+	EdlExporter.beforeStart = nil
 	EdlExporter.beforePicture = nil
 	EdlExporter.patience = patience
 }
