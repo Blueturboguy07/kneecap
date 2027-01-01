@@ -50,7 +50,7 @@ public struct BuiltComposition {
 	/// document, never the caller's original one, so overlay timing stays
 	/// in sync with a main track that transitions have compressed.
 	public var remappedEdl: EdlDocument
-	/// The sound files of the faster clips (see `SoundCopy`). The exporter
+	/// The sound files of the faster clips (see `FasterSound`). The exporter
 	/// deletes them when the film is written.
 	public var temporaryFiles: [URL]
 }
@@ -87,7 +87,8 @@ public enum CompositionBuilder {
 	/// (`NativeBridgePlugin+Export.swift`).
 	public static func build(
 		edl: EdlDocument,
-		resolveAssetURL: (EdlAsset) -> URL?
+		resolveAssetURL: (EdlAsset) -> URL?,
+		isCancelled: @escaping () -> Bool = { false }
 	) async throws -> BuiltComposition {
 		let tps = edl.meta.ticksPerSecond
 		let composition = AVMutableComposition()
@@ -106,13 +107,22 @@ public enum CompositionBuilder {
 			return avAsset
 		}
 
-		// The sound of a faster clip, in a file of its own (see `SoundCopy`).
-		var soundCopies: [String: SoundCopy] = [:]
-		func soundTrack(_ track: AVAssetTrack, of clip: EdlClip, in asset: AVURLAsset) async throws -> AVAssetTrack {
-			guard let id = clip.assetId, clip.speed.numerator > clip.speed.denominator,
-				  try await !asset.loadTracks(withMediaType: .video).isEmpty else { return track }
-			if soundCopies[id] == nil { soundCopies[id] = await SoundCopy.make(of: track, in: asset) }
-			return soundCopies[id]?.track ?? track
+		// Puts the sound of a clip into its lane. The sound of a faster clip comes from a file of its own (see `FasterSound`).
+		var temporaryFiles: [URL] = []
+		func insertSound(
+			_ range: CMTimeRange, of track: AVAssetTrack, in asset: AVURLAsset, for clip: EdlClip,
+			into lane: AudioLane.Track, at start: CMTime, duration: CMTime
+		) async throws {
+			if clip.speed.numerator > clip.speed.denominator, let sound = await FasterSound.make(
+				range, of: track, in: asset, duration: duration, pitch: lane.params.audioTimePitchAlgorithm, stopped: isCancelled
+			) {
+				temporaryFiles.append(sound.asset.url)
+				return try lane.track.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: sound.track, at: start)
+			}
+			try lane.track.insertTimeRange(range, of: track, at: start)
+			if range.duration != duration, range.duration.seconds > 0 {
+				lane.track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: duration)
+			}
 		}
 
 		guard let mainTrack = edl.tracks.first(where: { $0.kind == "main" && $0.trackType == "video" }) else {
@@ -166,7 +176,7 @@ public enum CompositionBuilder {
 			}
 
 			let lane = i % 2 == 0 ? videoLaneA : videoLaneB
-			let (audioLane, audioParams) = (i % 2 == 0 ? audioLaneA : audioLaneB).forClip(clip)
+			let audioLane = (i % 2 == 0 ? audioLaneA : audioLaneB).forClip(clip)
 
 			let sourceDurationTicks = max(0, clip.sourceEndTicks - clip.sourceStartTicks)
 			let sourceRange = EdlTime.cmTimeRange(
@@ -189,11 +199,9 @@ public enum CompositionBuilder {
 			}
 
 			if let audioTrack, !clip.muted {
-				try await audioLane.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
-				if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
-					let insertedRange = CMTimeRange(start: insertAt, duration: sourceRange.duration)
-					audioLane.scaleTimeRange(insertedRange, toDuration: targetDuration)
-				}
+				try await insertSound(
+					sourceRange, of: audioTrack, in: avAsset, for: clip, into: audioLane, at: insertAt, duration: targetDuration
+				)
 				let linearVolume = Float(dbToLinear(clip.volumeDb))
 				let soloRange = placement.soloRange
 				let soloTimeRange = EdlTime.cmTimeRange(
@@ -202,7 +210,7 @@ public enum CompositionBuilder {
 					ticksPerSecond: tps
 				)
 				if soloTimeRange.duration.seconds > 0 {
-					audioParams.setVolume(linearVolume, at: soloTimeRange.start)
+					audioLane.params.setVolume(linearVolume, at: soloTimeRange.start)
 				}
 			}
 		}
@@ -238,7 +246,7 @@ public enum CompositionBuilder {
 			guard let audioLane = AudioLane(composition) else { continue }
 			for clip in track.clips where clip.kind == "audio" {
 				guard let assetId = clip.assetId, !clip.muted else { continue }
-				let (compTrack, params) = audioLane.forClip(clip)
+				let lane = audioLane.forClip(clip)
 				let avAsset = try loadAsset(assetId)
 				let assetTracks = try await avAsset.load(.tracks)
 				guard let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) else { continue }
@@ -249,12 +257,11 @@ public enum CompositionBuilder {
 					ticksPerSecond: tps
 				)
 				let insertAt = EdlTime.cmTime(ticks: remapTick(clip.startTicks), ticksPerSecond: tps)
-				try await compTrack.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
 				let targetDuration = EdlTime.cmTime(ticks: clip.durationTicks, ticksPerSecond: tps)
-				if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
-					compTrack.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
-				}
-				params.setVolume(Float(dbToLinear(clip.volumeDb)), at: insertAt)
+				try await insertSound(
+					sourceRange, of: audioTrack, in: avAsset, for: clip, into: lane, at: insertAt, duration: targetDuration
+				)
+				lane.params.setVolume(Float(dbToLinear(clip.volumeDb)), at: insertAt)
 			}
 			bgmMixParams += audioLane.allParams
 		}
@@ -297,12 +304,11 @@ public enum CompositionBuilder {
 
 				if !clip.muted, let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) {
 					if overlayAudioLane == nil { overlayAudioLane = AudioLane(composition) }
-					if let (audioLane, audioParams) = overlayAudioLane?.forClip(clip) {
-						try await audioLane.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
-						if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
-							audioLane.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
-						}
-						audioParams.setVolume(Float(dbToLinear(clip.volumeDb)), at: insertAt)
+					if let audioLane = overlayAudioLane?.forClip(clip) {
+						try await insertSound(
+							sourceRange, of: audioTrack, in: avAsset, for: clip, into: audioLane, at: insertAt, duration: targetDuration
+						)
+						audioLane.params.setVolume(Float(dbToLinear(clip.volumeDb)), at: insertAt)
 					}
 				}
 			}
@@ -499,7 +505,7 @@ public enum CompositionBuilder {
 			backgroundOnlyRanges: backgroundOnlyRanges,
 			audioMix: audioMix,
 			remappedEdl: remappedEdl,
-			temporaryFiles: soundCopies.values.map(\.asset.url)
+			temporaryFiles: temporaryFiles
 		)
 	}
 
@@ -527,47 +533,123 @@ public enum CompositionBuilder {
 		}
 	}
 
-	/// The sound of a film in a file of its own, packet for packet, with no new encoding.
+	/// The sound of a clip that plays faster, already with its speed, in a file of its own.
 	///
-	/// In a film the sound lies in pieces between the pictures. When a clip plays faster, the sound mixer of AVFoundation gets
-	/// the second piece too late and puts silence there: 0.07 to 0.14 s, a short time after the start of the clip (measured
-	/// at 1.5x, 2x and 4x; a file with only sound never has it). When the copy fails, the clip uses the sound in its film.
-	private struct SoundCopy {
-		let asset: AVURLAsset
-		let track: AVAssetTrack
+	/// AVFoundation can also change the speed while it mixes the whole film, but then it puts silence into the sound: 0.07 to
+	/// 0.2 s a short time after the start of the clip, because samples come too late, and at times also the last 0.05 s with
+	/// "Maintain pitch". So the clip is done alone: its source is one uncompressed file, where each sample is there in time,
+	/// and there is silence after the end of the source, so nothing of the end is lost.
+	private enum FasterSound {
+		typealias Sound = (asset: AVURLAsset, track: AVAssetTrack)
 
-		static func make(of track: AVAssetTrack, in film: AVURLAsset) async -> SoundCopy? {
+		/// Nil when it fails or when the person presses Cancel.
+		static func make(
+			_ range: CMTimeRange, of track: AVAssetTrack, in source: AVURLAsset,
+			duration: CMTime, pitch: AVAudioTimePitchAlgorithm?, stopped: @escaping () -> Bool
+		) async -> Sound? {
+			guard range.duration.seconds > 0, duration.seconds > 0 else { return nil }
+			let margin = CMTime(value: 1, timescale: 5)
+			let sourceMargin = CMTimeMultiplyByFloat64(margin, multiplier: range.duration.seconds / duration.seconds)
+			do {
+				let plain = try await write(
+					AVAssetReaderTrackOutput(track: track, outputSettings: pcm(bits: 16)), of: source,
+					range: range, silence: sourceMargin, stopped: stopped
+				)
+				defer { try? FileManager.default.removeItem(at: plain.asset.url) }
+
+				let whole = CMTimeRange(start: .zero, duration: range.duration + sourceMargin)
+				let clip = AVMutableComposition()
+				guard let lane = clip.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+				try lane.insertTimeRange(whole, of: plain.track, at: .zero)
+				lane.scaleTimeRange(whole, toDuration: duration + margin)
+				let params = AVMutableAudioMixInputParameters(track: lane)
+				params.audioTimePitchAlgorithm = pitch
+				let mix = AVMutableAudioMix()
+				mix.inputParameters = [params]
+				let output = AVAssetReaderAudioMixOutput(audioTracks: [lane], audioSettings: pcm(bits: 32))
+				output.audioMix = mix
+				// With the margin: a reader that stops at the end of the clip loses the last part too.
+				return try await write(output, of: clip, range: CMTimeRange(start: .zero, duration: duration + margin), silence: .zero, stopped: stopped)
+			} catch {
+				print("[kneecap-export] no own file for the sound of a faster clip: \(error)")
+				return nil
+			}
+		}
+
+		private static func pcm(bits: Int) -> [String: Any] {
+			[
+				AVFormatIDKey: kAudioFormatLinearPCM,
+				AVLinearPCMBitDepthKey: bits,
+				AVLinearPCMIsFloatKey: bits == 32,
+				AVLinearPCMIsNonInterleaved: false,
+				AVLinearPCMIsBigEndianKey: false,
+			]
+		}
+
+		/// Writes the samples of `range`, and silence after them, to a new file. The file starts at 0.
+		private static func write(
+			_ output: AVAssetReaderOutput, of source: AVAsset, range: CMTimeRange, silence: CMTime, stopped: @escaping () -> Bool
+		) async throws -> Sound {
 			let url = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-sound-\(UUID().uuidString).mov")
 			do {
-				let reader = try AVAssetReader(asset: film)
-				let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+				let reader = try AVAssetReader(asset: source)
+				reader.timeRange = range
 				let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-				let format = try await track.load(.formatDescriptions).first
-				let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
+				let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
 				input.expectsMediaDataInRealTime = false
-				guard reader.canAdd(output), writer.canAdd(input) else { return nil }
+				guard reader.canAdd(output), writer.canAdd(input) else { throw EdlExportError.readerSetupFailed("cannot read the sound") }
 				reader.add(output)
 				writer.add(input)
-				guard reader.startReading(), writer.startWriting() else { return nil }
-				writer.startSession(atSourceTime: .zero)
+				guard reader.startReading() else { throw EdlExportError.readerFailed(EdlExporter.describe(reader.error)) }
+				guard writer.startWriting() else { throw EdlExportError.writerFailed(EdlExporter.describe(writer.error)) }
+				writer.startSession(atSourceTime: range.start)
+				var last: CMSampleBuffer?
 				try await WriterFeed.run(
-					input, of: writer, label: "app.kneecap.export.sound",
+					input, of: writer, label: "app.kneecap.export.sound", stopped: stopped,
 					broken: { EdlExportError.writerFailed(EdlExporter.describe(writer.error)) }
 				) {
-					guard let sample = output.copyNextSampleBuffer() else { return false }
-					return input.append(sample)
+					if let sample = output.copyNextSampleBuffer() {
+						last = sample
+						return input.append(sample)
+					}
+					if silence > .zero, let last, let quiet = quiet(after: last, until: range.end + silence) { _ = input.append(quiet) }
+					return false
 				}
 				await writer.finishWriting()
-				guard reader.status == .completed, writer.status == .completed else {
-					throw EdlExportError.writerFailed(EdlExporter.describe(reader.error ?? writer.error))
+				guard reader.status == .completed else { throw EdlExportError.readerFailed(EdlExporter.describe(reader.error)) }
+				guard writer.status == .completed else { throw EdlExportError.writerFailed(EdlExporter.describe(writer.error)) }
+				let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+				guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+					throw EdlExportError.readerFailed("the clip has no sound in this part")
 				}
-				let asset = AVURLAsset(url: url)
-				if let copy = try await asset.loadTracks(withMediaType: .audio).first { return SoundCopy(asset: asset, track: copy) }
+				return (asset, track)
 			} catch {
-				print("[kneecap-export] no copy of the sound: \(error)")
+				try? FileManager.default.removeItem(at: url)
+				throw error
 			}
-			try? FileManager.default.removeItem(at: url)
-			return nil
+		}
+
+		/// Silence in the format of `sample`, from its end until `end`.
+		private static func quiet(after sample: CMSampleBuffer, until end: CMTime) -> CMSampleBuffer? {
+			let start = CMSampleBufferGetPresentationTimeStamp(sample) + CMSampleBufferGetDuration(sample)
+			guard let format = CMSampleBufferGetFormatDescription(sample),
+				  let sound = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return nil }
+			let frames = Int((end - start).seconds * sound.mSampleRate)
+			guard frames > 0 else { return nil }
+			let bytes = frames * Int(sound.mBytesPerFrame)
+			var block: CMBlockBuffer?
+			var quiet: CMSampleBuffer?
+			guard CMBlockBufferCreateWithMemoryBlock(
+				allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+				offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+			) == noErr, let block,
+				CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == noErr
+			else { return nil }
+			CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+				allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: frames,
+				presentationTimeStamp: start, packetDescriptions: nil, sampleBufferOut: &quiet
+			)
+			return quiet
 		}
 	}
 

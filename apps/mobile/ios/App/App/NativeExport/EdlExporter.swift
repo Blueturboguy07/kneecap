@@ -169,7 +169,9 @@ public enum EdlExporter {
 			throw EdlExportError.unsupportedContainer(edl.output.container)
 		}
 
-		let built = try await CompositionBuilder.build(edl: edl, resolveAssetURL: resolveAssetURL)
+		let built = try await CompositionBuilder.build(edl: edl, resolveAssetURL: resolveAssetURL, isCancelled: { handle.isCancelled })
+		defer { for file in built.temporaryFiles { try? FileManager.default.removeItem(at: file) } }
+		if handle.isCancelled { throw EdlExportError.cancelled }
 		// `built.remappedEdl`, NOT `edl` — see `VideoCompositionBuilder
 		// .build`'s doc comment on why overlay timing must read the
 		// transition-compressed document.
@@ -179,7 +181,6 @@ public enum EdlExporter {
 			resolveAssetURL: resolveAssetURL,
 			overlayFrames: overlayFrames
 		)
-		defer { for file in built.temporaryFiles { try? FileManager.default.removeItem(at: file) } }
 		let totalSeconds = EdlTime.cmTime(ticks: built.totalDurationTicks, ticksPerSecond: edl.meta.ticksPerSecond).seconds
 		let progress = onProgress.map { ForwardProgress($0) }
 
@@ -437,10 +438,7 @@ public enum EdlExporter {
 			throw error
 		}
 
-		limiterStateLock.lock()
-		let peakSeen = limiterPeakSeen
-		let buffersSeen = limiterBuffersSeen
-		limiterStateLock.unlock()
+		let (peakSeen, buffersSeen) = limiterStateLock.withLock { (limiterPeakSeen, limiterBuffersSeen) }
 		print("[kneecap-audio] limiter saw \(buffersSeen) buffer(s), peak \(peakSeen) (1.0 = full scale)")
 
 		await writer.finishWriting()
