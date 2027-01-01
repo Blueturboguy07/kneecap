@@ -122,6 +122,14 @@ describe("HIGH 1: the export size is its own setting, and the canvas stays", () 
 		expect(overlay).toContain("layoutSize: editor.project.getActive().settings.canvasSize,");
 	});
 
+	// Up to 1.0.21 the texts had the times of the row: after each fade they came later than their clip.
+	it("the texts, captions and stickers have the times of the film, as the preview", () => {
+		const sheet = code("packages/mobile-ui/src/components/panels/export-sheet.tsx");
+		const frames = between(sheet, "renderOverlayFrames({", "onProgress:");
+		expect(frames).toContain("tracks: editor.timeline.getRenderTracks() ??");
+		expect(frames).toContain("durationTicks: editor.timeline.getTotalDuration()");
+	});
+
 	it("the top-bar chip shows the export size; the Aspect ratio sheet keeps the canvas short side", () => {
 		const shell = code(SHELL);
 		expect(shell).toContain("resolutionLabel={resolutionLabelFor(getExportSize({ settings }))}");
@@ -288,7 +296,7 @@ describe("HIGH 1: both native exporters place positions in the size the EDL name
 });
 
 describe("1.0.8 and later: one version everywhere", () => {
-	// Each release pins its own number in its own test (1.0.21: signin-sheet.test.ts). Here: 1.0.8 or later,
+	// Each release pins its own number in its own test (1.0.22: signin-sheet.test.ts). Here: 1.0.8 or later,
 	// build 10 or later, the same in iOS, Android and the publik gate.
 	it("iOS, Android and the publik gate say the same version (1.0.8 or later) and build (10 or later)", () => {
 		const pbx = raw("apps/mobile/ios/App/App.xcodeproj/project.pbxproj");

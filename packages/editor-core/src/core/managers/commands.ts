@@ -90,6 +90,11 @@ export class CommandManager {
 		});
 	}
 
+	/** The command that the next Undo takes back. */
+	getLastCommand(): Command | null {
+		return this.history.at(-1)?.command ?? null;
+	}
+
 	canUndo(): boolean {
 		return this.history.length > 0;
 	}

@@ -1,5 +1,6 @@
 package dev.kneecap.app.export
 
+import androidx.media3.common.C
 import androidx.media3.common.audio.SpeedProvider
 
 /**
@@ -8,7 +9,8 @@ import androidx.media3.common.audio.SpeedProvider
  * keyframed-animation feature and out of v1's effect surface, plan §2.3
  * rule 4). Media3's `SpeedProvider` interface is designed for
  * variable-rate speed ramps (`getNextSpeedChangeTimeUs`); a constant-rate
- * clip just always answers "no more changes."
+ * clip just always answers "no more changes": `TIME_UNSET`. With any other
+ * time media3 asks for the speed after it, and no export starts.
  */
 class ConstantSpeedProvider(private val speed: Float) : SpeedProvider {
     init {
@@ -17,5 +19,5 @@ class ConstantSpeedProvider(private val speed: Float) : SpeedProvider {
 
     override fun getSpeed(timeUs: Long): Float = speed
 
-    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = Long.MAX_VALUE
+    override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
 }

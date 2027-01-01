@@ -2,6 +2,7 @@ package dev.kneecap.app.export
 
 import android.graphics.Matrix
 import android.util.Log
+import androidx.media3.common.util.Size
 import androidx.media3.effect.MatrixTransformation
 import dev.kneecap.app.edl.EdlClip
 import dev.kneecap.app.edl.EdlTransform
@@ -56,6 +57,18 @@ class EdlTransformEffect(
     @Volatile
     private var loggedFirstFrame = false
 
+    /** The part of the project that the picture fills at size 1: it fits in as a whole, as in the preview. */
+    private var fitX = 1f
+    private var fitY = 1f
+
+    /** The result has the size of the project, so a picture of another shape can move and grow over its own sides. */
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        val shape = inputWidth.toFloat() * canvasHeight / (inputHeight.toFloat() * canvasWidth)
+        fitX = minOf(1f, shape)
+        fitY = minOf(1f, 1f / shape)
+        return Size(canvasWidth, canvasHeight)
+    }
+
     override fun getMatrix(presentationTimeUs: Long): Matrix {
         val transform = if (channels.isEmpty()) {
             clip.transform
@@ -75,7 +88,7 @@ class EdlTransformEffect(
             }
             KeyframeEvaluator.resolveTransform(clip.transform, channels, localTicks)
         }
-        return matrixFor(transform, canvasWidth, canvasHeight)
+        return matrixFor(transform, canvasWidth, canvasHeight).apply { preScale(fitX, fitY) }
     }
 
     companion object {
@@ -93,7 +106,10 @@ class EdlTransformEffect(
             val ndcX = if (canvasWidth > 0) (2.0 * transform.positionX / canvasWidth).toFloat() else 0f
             val ndcY = if (canvasHeight > 0) (-2.0 * transform.positionY / canvasHeight).toFloat() else 0f
             matrix.postScale(transform.scaleX.toFloat(), transform.scaleY.toFloat())
+            // The turn is in pixels: in the -1..1 square of a tall project it would pull the picture out of shape.
+            matrix.postScale(canvasWidth.toFloat(), canvasHeight.toFloat())
             matrix.postRotate(-transform.rotateDegrees.toFloat())
+            matrix.postScale(1f / canvasWidth, 1f / canvasHeight)
             matrix.postTranslate(ndcX, ndcY)
             return matrix
         }

@@ -312,7 +312,9 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 			try {
 				setProgress({ stage: "preparing", fraction: 0 });
 				overlayFrames = await renderOverlayFrames({
-					tracks: editor.scenes.getActiveScene().tracks,
+					// The times of the film, as in the preview: each fade makes
+					// it shorter than the row. Both phones move the clips.
+					tracks: editor.timeline.getRenderTracks() ?? editor.scenes.getActiveScene().tracks,
 					mediaAssets: editor.media.getAssets(),
 					canvasSize: {
 						width: edl.output.resolution.width,
@@ -322,7 +324,7 @@ export function ExportSheet({ editor, onClose }: ExportSheetProps) {
 					// and draw scaled to the export size.
 					layoutSize: editor.project.getActive().settings.canvasSize,
 					fps: edl.output.fps,
-					durationTicks: edl.meta.durationTicks,
+					durationTicks: editor.timeline.getTotalDuration(),
 					ticksPerSecond: edl.meta.ticksPerSecond,
 					onProgress: (fraction: number) =>
 						setProgress({ stage: "preparing", fraction: fraction * 0.2 }),

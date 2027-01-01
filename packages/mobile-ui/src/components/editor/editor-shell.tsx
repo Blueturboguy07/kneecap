@@ -43,6 +43,7 @@ import {
 	deleteSelected,
 	duplicateSelected,
 	setRetime,
+	endSpeedChange,
 	setElementParam,
 	selectElement,
 	insertTextElement,
@@ -595,6 +596,7 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 							: undefined
 					}
 					onSetSpeed={({ rate, maintainPitch }) => setRetime({ editor, ref: selectedRef, rate, maintainPitch })}
+					onSpeedDone={endSpeedChange}
 					onSetVolume={(db) => setElementParam({ editor, ref: selectedRef, key: "volume", value: db })}
 					onSetMuted={(muted) => setElementParam({ editor, ref: selectedRef, key: "muted", value: muted })}
 				/>

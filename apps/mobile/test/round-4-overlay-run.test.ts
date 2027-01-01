@@ -116,6 +116,8 @@ describe("HIGH 1: the overlay frames run at the export size with the canvas layo
 		// The text's own placement, in canvas units: centre (540, 960) + (0, -200).
 		const move = calls.slice(firstScale).find((c) => c.op === "translate");
 		expect(move?.args).toEqual([540, 760]);
-		expect(calls.slice(firstScale).some((c) => c.op === "fillText" && c.args[0] === "kneecap")).toBe(true);
+		// The word is much wider than the canvas here (size 48), so it breaks into lines (1.0.22).
+		const drawn = calls.slice(firstScale).filter((c) => c.op === "fillText").map((c) => c.args[0]);
+		expect(drawn.join("")).toStartWith("kneecap");
 	});
 });

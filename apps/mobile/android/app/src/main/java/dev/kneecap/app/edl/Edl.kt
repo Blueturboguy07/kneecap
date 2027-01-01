@@ -148,12 +148,8 @@ data class EdlTrack(
 )
 
 /**
- * `kind` is carried as a raw string (not an enum) deliberately: v1's
- * producer status for `transitions[]` is "always `[]`" (`types.ts`'s own
- * doc comment) so no real project has ever emitted a value here yet.
- * `TransitionKind.from(raw)` below is where the v1-supported-vs-unsupported
- * line actually gets drawn, one call site, rather than an enum forcing that
- * decision into the parser.
+ * `kind` is the raw string of the page ("cross_fade", "slide", "zoom"). The
+ * film shows each kind as a cross-fade, as the preview and the iPhone do.
  */
 data class EdlTransition(
     val transitionId: String,

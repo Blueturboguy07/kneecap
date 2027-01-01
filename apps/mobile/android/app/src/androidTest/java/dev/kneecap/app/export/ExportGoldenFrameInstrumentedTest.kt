@@ -1,7 +1,11 @@
 package dev.kneecap.app.export
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -241,13 +245,12 @@ class ExportGoldenFrameInstrumentedTest {
      * registration) without needing a full export pass to succeed.
      */
     @Test
-    fun buildComposition_produces_a_base_sequence_plus_one_crossfade_overlay_sequence() {
+    fun buildComposition_has_one_sequence_for_each_picture_and_sound() {
         val edl = buildFixtureEdl()
         val composition = EdlToComposition.buildComposition(edl)
-        // sequences[0] = base (clip-a, clip-b hard-cut); sequences[1] = the
-        // crossfade overlay (the head of clip-b, gapped); sequences[2] has no
-        // slot here (no PiP/audio-only tracks in this fixture).
-        assertEquals(2, composition.sequences.size)
+        // From the top: the clear picture, the head of clip-b for the fade, the base (clip-a, clip-b hard-cut).
+        // Then two for the sound: the sounds of the two clips lie over each other in the fade.
+        assertEquals(5, composition.sequences.size)
     }
 
     /**
@@ -332,6 +335,72 @@ class ExportGoldenFrameInstrumentedTest {
             assertTrue("the corner is black", android.graphics.Color.green(frame.getPixel(4, 4)) < 30)
         } finally {
             retriever.release()
+        }
+    }
+
+    /** A red photo fades into a green one, and a small blue photo lies on the red one for half a second. */
+    @Test
+    fun a_fade_and_a_layer_are_on_the_film() {
+        val fixture = buildFixtureEdl()
+        val second = ticksPerSecond
+        val files = mapOf("red" to Color.RED, "green" to Color.GREEN, "blue" to Color.BLUE).mapValues { (name, color) ->
+            // The blue one is wide, in a square project: it has a free part above and below.
+            val bitmap = Bitmap.createBitmap(320, if (name == "blue") 160 else 320, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+            File(context.cacheDir, "golden_$name.png").also { file -> file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        }
+        val photo = fixture.mainTrack()!!.clips.first().copy(kind = "image", durationTicks = 2 * second, sourceEndTicks = 2 * second)
+        val edl = fixture.copy(
+            meta = fixture.meta.copy(canvasWidth = 320, canvasHeight = 320, durationTicks = 4 * second),
+            output = fixture.output.copy(resolutionWidth = 320, resolutionHeight = 320),
+            assets = files.map { (name, file) ->
+                fixture.assets.first().copy(assetId = name, kind = EdlAssetKind.IMAGE, name = file.name, sourceUri = file.toURI().toString(), hasAudio = false)
+            },
+            tracks = listOf(
+                fixture.mainTrack()!!.copy(clips = listOf(photo.copy(assetId = "red"), photo.copy(clipId = "clip-b", assetId = "green", startTicks = 2 * second))),
+                EdlTrack(
+                    trackId = "track-layer", kind = EdlTrackKind.OVERLAY, trackType = EdlTrackType.VIDEO, name = "Layer", zIndex = 1, muted = false, hidden = false,
+                    // A quarter turn, 100 pixels up: 40 wide and 80 high at (160, 60).
+                    clips = listOf(photo.copy(clipId = "layer", assetId = "blue", startTicks = second / 2, durationTicks = second / 2, transform = EdlTransform(0.0, -100.0, 0.25, 0.25, 90.0))),
+                ),
+            ),
+            transitions = listOf(fixture.transitions.first().copy(durationTicks = second)),
+            overlays = emptyList(),
+        )
+        val latch = CountDownLatch(1)
+        var terminal: Media3Exporter.Event? = null
+        Media3Exporter.start(context, edl, outputFile) { event ->
+            if (event is Media3Exporter.Event.Done || event is Media3Exporter.Event.Error) {
+                terminal = event
+                latch.countDown()
+            }
+        }
+        assertTrue("export did not end within 120 s", latch.await(120, TimeUnit.SECONDS))
+        assertTrue("expected the export to succeed, got: $terminal", terminal is Media3Exporter.Event.Done)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(outputFile.absolutePath)
+            fun colorAt(seconds: Double, x: Int, y: Int): String {
+                val pixel = retriever.getFrameAtTime((seconds * 1e6).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)!!.getPixel(x, y)
+                return listOf("red" to Color.red(pixel), "green" to Color.green(pixel), "blue" to Color.blue(pixel)).filter { it.second > 60 }.joinToString("+") { it.first }
+            }
+            assertEquals("before the layer", "red", colorAt(0.3, 160, 60))
+            assertEquals("the layer", "blue", colorAt(0.75, 160, 60))
+            assertEquals("the end of the layer, after its turn", "blue", colorAt(0.75, 160, 30))
+            assertEquals("beside the layer", "red", colorAt(0.75, 190, 60))
+            assertEquals("after the layer", "red", colorAt(1.1, 160, 60))
+            assertEquals("in the fade", "red+green", colorAt(1.5, 160, 250))
+            assertEquals("after the fade", "green", colorAt(2.3, 160, 250))
+        } finally {
+            retriever.release()
+        }
+        // The codec of the project. Up to 1.0.21 a film that starts with a picture was H.265.
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(outputFile.absolutePath)
+            val types = (0 until extractor.trackCount).map { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME) }
+            assertEquals(listOf(MediaFormat.MIMETYPE_VIDEO_AVC), types)
+        } finally {
+            extractor.release()
         }
     }
 

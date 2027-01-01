@@ -58,3 +58,23 @@ test("Add text is big enough to read when the text on top is tiny, and a wide pr
 	insertTextElement({ editor, content: "New text" });
 	expect(sizes()).toEqual([15, 8]);
 });
+
+// Up to 1.0.21 a new text had size 15 in a tall project that started with a film: "New text" was wider than the video.
+test("Add text fits the width of a tall project that started with a film, and a text that exists keeps its size", async () => {
+	const editor = EditorCore.getInstance();
+	const sizes = () => editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => track.elements.map((e) => e.params.fontSize));
+	await editor.project.createNewProject({ name: "Project 1", canvasSize: { width: 1080, height: 1920 } });
+	insertTextElement({ editor, content: "New text" });
+	expect(sizes()).toEqual([5]);
+	// An older project: its text has the usual size.
+	await editor.project.createNewProject({ name: "Project 2", canvasSize: { width: 1080, height: 1920 } });
+	const { main, audio } = editor.scenes.getActiveScene().tracks;
+	const old = { id: "old", name: "Text", type: "text" as const, startTime: 0, duration: 600_000, trimStart: 0, trimEnd: 0, params: { content: "Old", fontSize: 15 } };
+	editor.timeline.updateTracks({ main, audio, overlay: [{ id: "text", name: "", type: "text", hidden: false, elements: [old as never] }] });
+	insertTextElement({ editor, content: "New text" });
+	expect(sizes()).toEqual([12, 15]);
+	// 4:5 is wide enough for the usual size.
+	await editor.project.createNewProject({ name: "Project 3", canvasSize: { width: 1080, height: 1350 } });
+	insertTextElement({ editor, content: "New text" });
+	expect(sizes()).toEqual([15]);
+});

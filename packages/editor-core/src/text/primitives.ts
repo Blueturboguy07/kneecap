@@ -103,17 +103,66 @@ export function resolveTextLayout({
 	};
 }
 
+/**
+ * The lines of a text: one for each line break of the person. A line that is wider than `maxWidth` breaks between words;
+ * a word that is wider than `maxWidth` breaks between letters. A line that fits stays exactly as it is.
+ */
+export function wrapTextLines({
+	content,
+	maxWidth,
+	measure,
+}: {
+	content: string;
+	maxWidth: number;
+	measure: (line: string) => number;
+}): string[] {
+	const fits = (line: string) => measure(line) <= maxWidth;
+	return content.split("\n").flatMap((line) => {
+		if (fits(line)) return [line];
+		const lines: string[] = [];
+		let current = "";
+		for (const word of line.split(/ +/).filter(Boolean)) {
+			const longer = current ? `${current} ${word}` : word;
+			if (fits(longer)) {
+				current = longer;
+				continue;
+			}
+			if (current) lines.push(current);
+			current = word;
+			if (fits(word)) continue;
+			current = "";
+			for (const letter of lettersOf(word)) {
+				if (current && !fits(current + letter)) {
+					lines.push(current);
+					current = "";
+				}
+				current += letter;
+			}
+		}
+		return [...lines, current];
+	});
+}
+
+const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter() : null;
+
+/** What a person sees as one letter: an emoji or a letter with its accents stays whole. */
+function lettersOf(word: string): string[] {
+	return segmenter ? Array.from(segmenter.segment(word), ({ segment }) => segment) : Array.from(word);
+}
+
 export function measureTextLayout({
 	text,
 	canvasHeight,
+	maxWidth = Number.POSITIVE_INFINITY,
 	ctx,
 }: {
 	text: TextLayoutParams;
 	canvasHeight: number;
+	/** The widest line in pixels of the canvas, before the scale of the element. */
+	maxWidth?: number;
 	ctx: TextCanvasContext;
 }): MeasuredTextLayout {
 	const resolvedLayout = resolveTextLayout({ text, canvasHeight });
-	const lines = text.content.split("\n");
 
 	ctx.save();
 	ctx.font = resolvedLayout.fontString;
@@ -122,6 +171,7 @@ export function measureTextLayout({
 		ctx,
 		letterSpacingPx: resolvedLayout.letterSpacing,
 	});
+	const lines = wrapTextLines({ content: text.content, maxWidth, measure: (line) => ctx.measureText(line).width });
 	const lineMetrics = lines.map((line) => ctx.measureText(line));
 	ctx.restore();
 

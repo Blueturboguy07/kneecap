@@ -21,6 +21,8 @@ interface EditPanelProps {
 	 *  treats speed/volume on a text or sticker selection. */
 	onCutDeadSpace?: () => void;
 	onSetSpeed: (args: { rate: number; maintainPitch: boolean }) => void;
+	/** The finger left the Speed slider, or the switch was pressed. */
+	onSpeedDone: () => void;
 	onSetVolume: (db: number) => void;
 	/** Writes the element's `muted` param. Preview audio (AudioManager) and
 	 *  both native exporters (EDL `clip.muted`) leave a muted clip out. */
@@ -45,6 +47,7 @@ export function EditPanel({
 	onDuplicate,
 	onCutDeadSpace,
 	onSetSpeed,
+	onSpeedDone,
 	onSetVolume,
 	onSetMuted,
 }: EditPanelProps) {
@@ -88,11 +91,15 @@ export function EditPanel({
 						step={0.05}
 						formatValue={(v) => `${v.toFixed(2)}x`}
 						onChange={(v) => onSetSpeed({ rate: v, maintainPitch })}
+						onCommit={onSpeedDone}
 					/>
 					<ToggleRow
 						label="Maintain pitch"
 						active={maintainPitch}
-						onToggle={() => onSetSpeed({ rate, maintainPitch: !maintainPitch })}
+						onToggle={() => {
+							onSetSpeed({ rate, maintainPitch: !maintainPitch });
+							onSpeedDone();
+						}}
 					/>
 					{/* Volume: a LINEAR percent slider 0–1000
 					    (100 = original, 1000 = 10×) — the raw dB slider

@@ -42,6 +42,7 @@
 		"./media/dead-space": "./src/media/dead-space.ts",
 		"./media/dead-space-analysis": "./src/media/dead-space-analysis.ts",
 		"./timeline/dead-space-cut": "./src/timeline/dead-space-cut.ts",
+		"./timeline/update-pipeline": "./src/timeline/update-pipeline.ts",
 		"./services/waveform-cache": "./src/services/waveform-cache/service.ts",
 		"./media/native-paths": "./src/media/native-paths.ts",
 		"./text/typography": "./src/text/typography.ts",
