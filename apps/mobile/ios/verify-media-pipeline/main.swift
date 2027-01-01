@@ -115,6 +115,28 @@ Task {
 		check(backupFlag == true, "isExcludedFromBackupKey == true after excludeFromBackup (got \(String(describing: backupFlag)))")
 		try? FileManager.default.removeItem(at: custodyURL)
 
+		print("== 5. The start of the app removes the files of stopped exports, and only these ==")
+		let tries = ["\(UUID().uuidString)-\(UUID().uuidString.lowercased()).mp4", "\(UUID().uuidString)-\(UUID().uuidString).mp4.sb-1a2b"]
+		let exports = try MediaSandbox.exportsDirectory(), temporary = FileManager.default.temporaryDirectory
+		let left = tries.map { exports.appendingPathComponent($0) }
+			+ ["kneecap-sound-\(UUID().uuidString).mov", "kneecap-black-filler-123-1x30.mp4"].map { temporary.appendingPathComponent($0) }
+		let asset = UUID().uuidString, thumbnails = try MediaSandbox.thumbnailDirectory(assetId: asset)
+		let kept = [
+			exports.appendingPathComponent("\(UUID().uuidString.lowercased()).mp4"), exports.appendingPathComponent("\(UUID().uuidString).mp4"),
+			try MediaSandbox.mediaDirectory().appendingPathComponent("\(asset).MOV"), try MediaSandbox.proxyURL(assetId: asset),
+			thumbnails.appendingPathComponent("0.jpg"), temporary.appendingPathComponent("\(UUID().uuidString)-other.mov"),
+		]
+		for url in left + kept { try Data(count: 1000).write(to: url) }
+		let now = Date()
+		let late = exports.appendingPathComponent("\(UUID().uuidString)-\(UUID().uuidString).mp4")
+		try await Task.sleep(nanoseconds: 50_000_000)
+		try Data(count: 1000).write(to: late)
+		let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+		MediaSandbox.removeUnfinished(before: now)
+		check(!left.contains(where: exists), "the files of stopped exports are gone")
+		check((kept + [late]).allSatisfy(exists), "media, preview films, small pictures, finished films and an export of now stay")
+		for url in kept + [late] { try? FileManager.default.removeItem(at: url) }
+
 		print("\nALL CHECKS PASSED")
 		exitCode = 0
 	} catch {
