@@ -203,6 +203,9 @@ export function remapNominalTick({
 
 const FADE_CHANNEL_KEY = "opacity";
 
+/** 0.04 s: a finger puts the end of a text on a frame, not exactly on the end of the last clip. */
+const COVER_SLACK_TICKS = 4_800;
+
 /**
  * Derive render-ready tracks from the authored ones: main-track clips move
  * to their compressed placements (incoming clips gaining a fade-in opacity
@@ -287,6 +290,18 @@ export function applyTransitionsToSceneTracks({
 		windows,
 	});
 
+	// The fades make the film shorter than the row. What covers the row up to its end (a title over the whole video) ends with
+	// the last clip, or the film would go on with the title on black. What a person put behind the last clip stays, and a sound
+	// or a film keeps its own length.
+	const rowEnd = Math.max(...visible.map((element) => element.startTime + element.duration));
+	const filmEnd = Math.max(...placements.map((p) => p.insertStartTicks + p.insertDurationTicks));
+	const durationFrom = (element: TimelineElement, startTime: number): MediaTime => {
+		const end = startTime + element.duration;
+		const covers = element.type !== "video" && element.type !== "audio" && startTime < filmEnd;
+		if (!covers || end <= filmEnd || element.startTime + element.duration > rowEnd + COVER_SLACK_TICKS) return element.duration;
+		return ticks(filmEnd - startTime);
+	};
+
 	const remapTrackElements = <TTrack extends OverlayTrack | SceneTracks["audio"][number]>(
 		track: TTrack,
 	): TTrack => {
@@ -296,9 +311,10 @@ export function applyTransitionsToSceneTracks({
 				nominalTick: element.startTime,
 				breakpoints,
 			});
-			if (remapped === element.startTime) return element;
+			const duration = durationFrom(element, remapped);
+			if (remapped === element.startTime && duration === element.duration) return element;
 			changed = true;
-			return { ...element, startTime: remapped };
+			return { ...element, startTime: remapped, duration };
 		});
 		return changed ? ({ ...track, elements } as TTrack) : track;
 	};

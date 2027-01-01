@@ -164,6 +164,34 @@ describe("applyTransitionsToSceneTracks", () => {
 		expect(derived.overlay[0].elements[0].startTime).toBe(t(2.3));
 	});
 
+	it("a title over the whole video ends with the last clip, and what stands behind it on purpose stays", () => {
+		const tracks = makeTracks();
+		const rowEnd = t(2.0 + 2.0 / 1.5);
+		const put = (id: string, type: string, startTime: number, duration: number) => ({
+			...tracks.overlay[0],
+			id,
+			elements: [{ id, startTime, duration, type, params: {} }],
+		});
+		const overlay = [
+			put("title", "text", t(0), rowEnd),
+			put("by finger", "text", t(0), rowEnd + 2_000),
+			put("short", "text", t(0), t(2.5)),
+			put("end card", "text", t(0), rowEnd + t(1)),
+			put("after", "text", rowEnd, t(1)),
+			put("film", "video", t(0), rowEnd),
+		] as unknown as SceneTracks["overlay"];
+		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, overlay }, transitions: [fade(0.2)] });
+		const filmEnd = rowEnd - t(0.2);
+		expect(derived.overlay.map(({ elements: [e] }) => [e.id, Number(e.startTime) + Number(e.duration)])).toEqual([
+			["title", filmEnd],
+			["by finger", filmEnd],
+			["short", t(2.5)],
+			["end card", rowEnd + t(1)],
+			["after", filmEnd + t(1)],
+			["film", rowEnd],
+		]);
+	});
+
 	it("never clobbers a user-authored opacity channel", () => {
 		const tracks = makeTracks();
 		const userChannel = { keys: [] };
