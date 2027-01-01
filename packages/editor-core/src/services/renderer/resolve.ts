@@ -19,7 +19,10 @@ import {
 } from "@/text/measure-element";
 import { resolveColorAtTime, resolveOpacityAtTime } from "@/animation/values";
 import { resolveTransformAtTime } from "@/rendering/animation-values";
-import { videoCache } from "@/services/video-cache/service";
+import {
+	videoCache,
+	type PictureRequests,
+} from "@/services/video-cache/service";
 import type { CanvasRenderer } from "./canvas-renderer";
 import type { AnyBaseNode } from "./nodes/base-node";
 import {
@@ -59,6 +62,7 @@ import type {
 type ResolveContext = {
 	renderer: CanvasRenderer;
 	time: number;
+	videoRequests: PictureRequests;
 };
 
 export async function resolveRenderTree({
@@ -70,13 +74,16 @@ export async function resolveRenderTree({
 	renderer: CanvasRenderer;
 	time: number;
 }): Promise<void> {
+	const videoRequests: PictureRequests = new Map();
 	await resolveNode({
 		node,
 		context: {
 			renderer,
 			time,
+			videoRequests,
 		},
 	});
+	videoCache.closeUnusedPlaces({ requests: videoRequests });
 }
 
 async function resolveNode({
@@ -225,6 +232,7 @@ async function resolveVideoNode({
 		file: node.params.file,
 		url: node.params.url,
 		time: mediaTimeToSeconds({ time: roundMediaTime({ time: sourceTimeTicks }) }),
+		requests: context.videoRequests,
 	});
 	if (!frame) {
 		return null;
@@ -497,7 +505,11 @@ async function resolveBlurBackgroundNode({
 		return null;
 	}
 
-	const backdropSource = await resolveBackdropSource({ node, clipTime });
+	const backdropSource = await resolveBackdropSource({
+		node,
+		clipTime,
+		requests: context.videoRequests,
+	});
 	if (!backdropSource) {
 		return null;
 	}
@@ -522,9 +534,11 @@ async function resolveBlurBackgroundNode({
 async function resolveBackdropSource({
 	node,
 	clipTime,
+	requests,
 }: {
 	node: BlurBackgroundNode;
 	clipTime: number;
+	requests: PictureRequests;
 }): Promise<BackdropSource | null> {
 	if (node.params.mediaType === "video") {
 		const sourceTimeTicks =
@@ -538,6 +552,7 @@ async function resolveBackdropSource({
 			file: node.params.file,
 			url: node.params.url,
 			time: mediaTimeToSeconds({ time: roundMediaTime({ time: sourceTimeTicks }) }),
+			requests,
 		});
 		if (!frame) {
 			return null;

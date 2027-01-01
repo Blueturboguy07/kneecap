@@ -1025,6 +1025,17 @@ function splitScalarChannelAtTime({
 	const hasBoundaryOnRight = rightKeys.some((key) =>
 		isNearlySameTime({ leftTime: key.time, rightTime: 0 }),
 	);
+	if (shouldIncludeSplitBoundary && !leftKeys.length) {
+		// Before the first keyframe its value is there already.
+		leftKeys = [
+			createScalarKey({
+				id: leftBoundaryId,
+				time: splitTime,
+				value: getChannelValueAtTime({ channel: normalizedChannel, time: splitTime, fallbackValue: 0 }),
+				interpolation: "linear",
+			}),
+		];
+	}
 	if (shouldIncludeSplitBoundary && !rightKeys.length) {
 		// Behind the last keyframe its value goes on.
 		rightKeys = [

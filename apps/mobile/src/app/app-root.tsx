@@ -261,6 +261,9 @@ function HomeScreen({
 	const openProject = async (id: string) => {
 		await editor.project.loadProject({ id });
 		closeMainRow({ editor });
+		if (editor.media.unreadable) {
+			onImportFault("The app could not read all photos, videos and sounds of this project. Close the project and open it again.");
+		}
 	};
 
 	/** The photo picker opens at once. The project is made only when something came in, so Cancel leaves the list as it is. */

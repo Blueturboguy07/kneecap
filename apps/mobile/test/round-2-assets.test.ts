@@ -313,7 +313,7 @@ describe("round 2: the bundled sounds are media files that reach the preview and
 		expect({
 			bundled: insert.includes('source: "bundled"'),
 			path: insert.includes("bundledPath"),
-			nativeImport: insert.includes("importMediaFromNative("),
+			nativeImport: insert.includes("loadMediaFromNative(") && insert.includes("addLoadedMedia("),
 			mediaClip: insert.includes("buildElementFromMedia(") && insert.includes("mediaId: asset.id"),
 			libraryClip: insert.includes("buildLibraryAudioElement"),
 			dataUri: insert.includes("sourceUrl"),

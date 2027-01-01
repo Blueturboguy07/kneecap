@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { partOf } from "../../../editor-core/src/test-support/part-of";
 import { EditorCore, type TProject } from "@kneecap/editor-core";
 import type { SceneTracks, TimelineElement } from "@kneecap/editor-core/timeline";
 import { mediaTimeFromSeconds, ZERO_MEDIA_TIME } from "@kneecap/editor-core/wasm";
@@ -10,7 +11,9 @@ import {
 	commitMainTrackReorder,
 	deleteSelected,
 	endSpeedChange,
+	importAndPlaceAudio,
 	importAndPlaceMedia,
+	importAndPlaceOverlay,
 	insertTextElement,
 	scrubElementTrim,
 	setMainTrackTransition,
@@ -117,6 +120,33 @@ test("films picked together go one after the other on the main track", async () 
 		[2, 3],
 		[5, 4],
 	]);
+});
+
+// Up to 1.0.25 each file of a pick for Overlay or Audio had its own Undo, and one more took them out of the project.
+test.each([
+	["overlays", importAndPlaceOverlay, ["video", "video", "video"], 0],
+	["sounds", importAndPlaceAudio, ["audio", "audio", "audio"], 1],
+] as const)("%s picked together are one Undo", async (_, importAndPlace, types, sounds) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [9] });
+	const before = editor.scenes.getActiveScene().tracks;
+	const { pickMedia } = bridge;
+	await pickFilms({ lengths: [2, 3, 4] });
+	editor.command.undo();
+	const films = await bridge.pickMedia({ kinds: ["video"], allowMultiple: true });
+	bridge.pickMedia = async () => films.map((film) => ({ ...film, kind: sounds ? ("audio" as const) : ("video" as const) }));
+	expect(await importAndPlace({ editor, onFault: () => {} })).toBe(3);
+	const { main, overlay, audio } = editor.scenes.getActiveScene().tracks;
+	expect(main).toEqual(before.main);
+	expect([...overlay, ...audio].map((track) => track.type)).toEqual([...types]);
+	expect([...overlay, ...audio].map((track) => track.elements.map((e) => e.duration / SECOND)).sort()).toEqual([[2], [3], [4]]);
+	editor.command.undo();
+	expect(editor.scenes.getActiveScene().tracks).toEqual(before);
+	expect(editor.media.getAssets()).toHaveLength(1);
+	editor.command.redo();
+	expect(editor.media.getAssets()).toHaveLength(4);
+	expect(editor.scenes.getActiveScene().tracks.audio).toHaveLength(audio.length);
+	bridge.pickMedia = pickMedia;
 });
 
 // The first clip of an empty main track goes to 0:00, also when the playhead is later.
@@ -463,10 +493,12 @@ test("Delete: the later texts, captions, sounds and layers go with their clips; 
 			a: [0, 2],
 			d: [2, 2],
 			layer: [4, 1],
-			"sound over its end": [2, 2],
+			"sound over its end": [2, 1],
 			"late sound": [5, 2],
 		},
 	});
+	// The sound goes on at the same place of its file, so it stays in time with the picture.
+	expect(beginnings()).toEqual({ "sound over its end": 1 });
 });
 
 const wholeVideo = { text: [["title", 0, 11]], audio: [["song", 0, 11]] } satisfies Parameters<typeof putBeside>[0]["tracks"];
@@ -560,9 +592,40 @@ test("trim at the start: each thing stays on the same picture, a cut sound goes 
 	expect(editor.scenes.getActiveScene().tracks).toBe(before);
 	expectEdit({ edit: () => trim(0, "start", 2), row: [[0, 4], [4, 5]], after: onSamePicture });
 	expect(beginnings()).toEqual({ half: 1, layer: 1, sound: 1 });
-	// A second drag pulls the beginning out again: what is left stays on its picture.
-	trim(0, "start", -2);
-	expect(places()).toMatchObject({ "starts before": [2, 1], after: [4, 1], "over the end": [5, 2], next: [7.5, 1], half: [2, 1], sound: [2, 2], "next sound": [6, 2] });
+});
+
+// Up to 1.0.25 only Undo brought back what the first drag cut away.
+test.each(["start", "end"] as const)("a second drag of the same edge brings back what the first one cut away: %s", async (edge) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6, 5] });
+	putBeside({ tracks: onFirst });
+	const scene = () => editor.scenes.getActiveScene().tracks;
+	const before = scene();
+	const pull = (seconds: number) => trim(0, edge, edge === "start" ? 6 - seconds : seconds);
+	const to = (seconds: number) => trim(0, edge, edge === "start" ? scene().main.elements[0].duration / SECOND - seconds : seconds);
+	pull(4);
+	const one = scene();
+	// Two drags give the same as one, and the preview shows it while the finger is down.
+	to(1);
+	expect(scene()).not.toEqual(one);
+	scrubElementTrim({ editor, ...clipRef(0), edge, boundarySec: edge === "start" ? -3 : 4 });
+	expect(editor.timeline.getPreviewTracks()).toEqual(one);
+	to(4);
+	expect(scene()).toEqual(one);
+	to(6);
+	expect(scene()).toEqual(before);
+	// Each drag has its own Undo, and the next drag after an Undo still knows what was there.
+	editor.command.undo();
+	expect(scene()).toEqual(one);
+	editor.command.undo();
+	to(6);
+	expect(scene()).toEqual(before);
+	// After another edit a trim starts from what is there now: the deleted text does not come back.
+	to(4);
+	const text = scene().overlay.flatMap((track) => (track.type === "text" ? track.elements.map((element) => ({ trackId: track.id, elementId: element.id })) : []));
+	deleteSelected({ editor, refs: text });
+	to(6);
+	expect(scene().overlay.flatMap((track) => (track.type === "text" ? track.elements : []))).toEqual([]);
 });
 
 test.each([
@@ -575,7 +638,7 @@ test.each([
 	await pickFilms({ lengths });
 	putBeside({ tracks: { text: [["next", 10, 1]], audio: [["song", 0, length]] } });
 	trim(0, "start", 2);
-	expect(places()).toEqual(after as never);
+	expect(places()).toEqual(partOf(after));
 	expect(beginnings()).toEqual(length === 4 ? { song: 2 } : {});
 	// The beginning comes back: the song still starts with the film.
 	trim(0, "start", -2);
@@ -585,7 +648,7 @@ test.each([
 test("trim at the start gives the same as split and delete of the first part", async () => {
 	const editor = EditorCore.getInstance();
 	await pickFilms({ lengths: [6, 5] });
-	putBeside({ tracks: { ...onFirst, video: [], audio: [["beep", 0, 1], ["sound 2", 4.5, 1], ["next sound", 6, 2]] } });
+	putBeside({ tracks: onFirst });
 	putLineAt(2);
 	splitAtPlayhead({ editor, ref: clipRef(0) });
 	deleteClip(0);
@@ -594,7 +657,8 @@ test("trim at the start gives the same as split and delete of the first part", a
 	editor.command.undo();
 	trim(0, "start", 2);
 	expect(places()).toEqual(split);
-	expect(beginnings()).toEqual({ half: 1 });
+	expect(split).toEqual(onSamePicture);
+	expect(beginnings()).toEqual({ half: 1, layer: 1, sound: 1 });
 });
 
 test("trim at the start of a 2x clip with fades: things stay on the same picture, a title over the clip and long music stay", async () => {
@@ -640,7 +704,7 @@ test("trim at the start: the only caption of a film loses the words that went aw
 	trim(0, "start", 2);
 	expect(captions()).toEqual([["talk", 0, 4, 2]]);
 	trim(0, "start", -2);
-	expect(captions()).toEqual([["talk", 2, 4, 2]]);
+	expect(captions()).toEqual([["talk", 0, 6, 0]]);
 
 	// The voice starts on the first clip and goes on behind the film.
 	putBeside({ tracks: { caption: [["word", 3, 1], ["behind", 7, 1]], audio: [["voice", 0, 9]] } });
@@ -702,7 +766,25 @@ test("trim at the start: the zoom of the clip and of a text stays on the same pi
 	trim(0, "start", 1);
 	expect(keys()).toEqual([[[0, 3]], [[0, 2], [1, 3]]]);
 	trim(0, "start", -1);
-	expect(keys()).toEqual([[[1, 3]], [[0, 2], [1, 3]]]);
+	expect(keys()).toEqual([[[0, 2], [1, 3]], [[0, 1], [2, 3]]]);
+});
+
+test("a clip that ends before its first zoom keyframe keeps the zoom: split, trim at the end", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6] });
+	const zoom = { "transform.scaleX": { keys: [[2, 2], [4, 3]].map(([seconds, value]) => ({ id: `key-${seconds}`, time: mediaTimeFromSeconds({ seconds }), value, segmentToNext: "linear" as const, tangentMode: "auto" as const })) } };
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e) => ({ ...e, animations: zoom })) } });
+	const keys = () =>
+		editor.scenes.getActiveScene().tracks.main.elements.map(({ animations }) =>
+			JSON.parse(JSON.stringify(animations ?? {}))["transform.scaleX"]?.keys.map(({ time, value }: { time: number; value: number }) => [time / SECOND, value]),
+		);
+	putLineAt(1);
+	splitAtPlayhead({ editor, ref: { trackId: "main", elementId: editor.scenes.getActiveScene().tracks.main.elements[0].id } });
+	expect(keys()).toEqual([[[1, 2]], [[1, 2], [3, 3]]]);
+	editor.command.undo();
+	trim(0, "end", 1);
+	expect(keys()).toEqual([[[1, 2]]]);
 });
 
 test("drag: each thing goes with its clip, and a text over a cut ends where the clips do not follow each other any more", async () => {
@@ -789,7 +871,41 @@ test("a caption on a photo goes with the voice, not with the music or a short so
 	editor.command.undo();
 	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, sound("voice", 1, 10)] });
 	deleteClip(0);
-	expect(places()).toEqual({ one: [0.5, 2], two: [3.5, 3], music: [0, 8], voice: [0, 8] });
+	// What was said over the deleted photo goes with it.
+	expect(places()).toEqual({ two: [0.5, 3], music: [0, 8], voice: [0, 7] });
+	expect(beginnings()).toEqual({ voice: 3 });
+});
+
+// Up to 1.0.25 the app took the music for the voice when the voice was longer than the film.
+test.each<[string, () => void, Record<string, number[]>]>([
+	["a clip is deleted", () => deleteClip(1), { one: [1, 2], two: [4.5, 1], three: [6, 1.5], four: [9, 2], music: [0, 6], voice: [0, 12] }],
+	["the last clip gets shorter", () => trim(2, "end", 7), { one: [1, 2], two: [4.5, 1], three: [6, 1.5], four: [9, 2], music: [0, 7], voice: [0, 12] }],
+])("the captions of a voice that is longer than the film and the music stay with the voice: %s", async (_, edit, after) => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [3, 3, 3] });
+	putBeside({ tracks: { caption: [["one", 1, 2], ["two", 4.5, 1], ["three", 6, 1.5], ["four", 9, 2]], audio: [["music", 0, 9]] } });
+	const { tracks } = editor.scenes.getActiveScene();
+	const [music] = tracks.audio;
+	const voice = { ...music, id: "voice", elements: [{ ...music.elements[0], id: "voice", name: "voice", duration: mediaTimeFromSeconds({ seconds: 12 }) }] };
+	const silent = tracks.main.elements.map((e) => ({ ...e, params: { ...e.params, muted: true } }));
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: silent }, audio: [music, voice] });
+	edit();
+	expect(places()).toEqual(after);
+});
+
+test("Delete: each word of a caption over the cut stays with its clip", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [4, 2, 4] });
+	putBeside({ tracks: { caption: [["talk", 3, 4]] } });
+	const word = (text: string, start: number) => ({ text, startTime: mediaTimeFromSeconds({ seconds: start }), endTime: mediaTimeFromSeconds({ seconds: start + 0.5 }) });
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({
+		...tracks,
+		overlay: tracks.overlay.map((track) => (track.type === "caption" ? { ...track, elements: track.elements.map((e) => ({ ...e, words: [word("first", 0.2), word("deleted", 1.5), word("last", 3.2)] })) } : track)),
+	});
+	expectEdit({ edit: () => deleteClip(1), row: [[0, 4], [4, 4]], after: { talk: [3, 2] } });
+	const [caption] = editor.scenes.getActiveScene().tracks.overlay.flatMap((track) => (track.type === "caption" ? track.elements : []));
+	expect(caption.words.map(({ text, startTime }) => [text, startTime / SECOND])).toEqual([["first", 0.2], ["last", 1.2]]);
 });
 
 test("a caption of the music on a deleted photo does not push the captions of the later films away from their words", async () => {

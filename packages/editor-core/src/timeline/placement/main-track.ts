@@ -112,7 +112,8 @@ const MIN_ROOM_TICKS = TICKS_PER_SECOND / 2;
  * keeps its distance to the start of this clip. So what starts on a clip that stays also stays. What lies over the whole
  * video stays over the whole video.
  * - Speed: what starts on the clip stays on the same picture, and a text or caption gets shorter or longer with the clip.
- * - Delete: what lies fully on the clip goes with it. What goes over its end moves to the cut.
+ * - Delete: what lies fully on the clip goes with it. What ends after it moves to the cut and stays on the same picture, as
+ *   at a trim at the beginning.
  * - Trim at the end: what lies on the part that went away moves to the end of what is left, behind what was there.
  * - Trim at the beginning: what starts on the clip stays on the same picture. What lies fully on the part that went away goes
  *   with it. What ends after it loses its own beginning, but a song from the first picture on keeps it.
@@ -148,11 +149,12 @@ export function moveWithMainTrack({
 		// A deleted clip leaves its place to the one after it.
 		const place = next ?? oldRow.slice(index).flatMap(({ id }) => newClips.get(id) ?? [])[0];
 		const speed = next && rateOf(next) !== rateOf(clip) ? next.duration / clip.duration : null;
-		// How much of the beginning the trim cut away. Less than 0: the person pulled it out again.
-		const head = next && clip.id === trimmedStart ? clip.duration - next.duration : 0;
+		// How much of the beginning the trim cut away: all of a deleted clip. Less than 0: the person pulled it out again.
+		const head = !next || clip.id === trimmedStart ? clip.duration - (next?.duration ?? 0) : 0;
 		return { clip, next, index, speed, head, start: place?.startTime ?? newEnd, length: next?.duration ?? 0 };
 	});
-	const cut = row.find(({ head }) => head !== 0);
+	const trimmed = row.find(({ next, head }) => next && head !== 0);
+	const isCut = row.some(({ head }) => head !== 0);
 	type Clip = (typeof row)[number];
 	const sameLength = ({ clip, length }: Clip) => length === clip.duration;
 	const clipAt = (time: number) => row.filter(({ clip }) => clip.startTime - halfFrame < time).at(-1);
@@ -166,7 +168,7 @@ export function moveWithMainTrack({
 	/** What covers a clip also covers it when the clip gets longer. Captions, sounds and films stay as long as they are. */
 	const covers = ({ element, clip }: { element: TimelineElement; clip: RowClip }) => {
 		// Two texts on a clip of one frame: each is half a frame long, so none of them covers it.
-		const slack = cut ? Math.min(halfFrame, clip.duration / 4) : halfFrame;
+		const slack = trimmed ? Math.min(halfFrame, clip.duration / 4) : halfFrame;
 		return element.type !== "caption" && !isRetimableElement(element) && element.startTime <= clip.startTime + slack && endOf(element) >= endOf(clip) - slack;
 	};
 	/** Where a text ends that goes from `first` to `last`. */
@@ -185,35 +187,41 @@ export function moveWithMainTrack({
 		return grows ? last.start + last.length + end - endOf(last.clip) : timeOn(last, { time: end });
 	};
 
-	const place = ({ element, sounds }: { element: TimelineElement; sounds: Map<TimelineElement, TimelineElement | undefined> }): Placed | null => {
+	/** The sounds beside the row from which the words of this caption can come: not a short sound below its first word. */
+	const soundsOf = ({ caption, sounds }: { caption: TimelineElement; sounds: Iterable<TimelineElement> }) => {
+		const clip = clipAt(caption.startTime)?.clip;
+		// A clip has no words of its own behind the film.
+		if (caption.type !== "caption" || !clip || (!isSilent(clip) && caption.startTime < oldEnd - halfFrame)) return [];
+		const heard = (sound: TimelineElement) => Math.min(endOf(caption), endOf(sound)) - Math.max(caption.startTime, sound.startTime);
+		return [...sounds].filter((sound) => heard(sound) * 2 >= caption.duration).sort((a, b) => heard(b) - heard(a) || a.duration - b.duration);
+	};
+
+	const place = ({ element, sounds, voices }: { element: TimelineElement; sounds: Map<TimelineElement, TimelineElement | undefined>; voices: Set<TimelineElement> }): Placed | null => {
 		const { startTime, duration } = element;
 		const end = endOf(element);
 		const first = clipAt(startTime);
 		if (!first) return { element, start: startTime, length: duration };
 		const isCaption = element.type === "caption";
-		// At a trim of the beginning a caption stays with its words, also when it is the only one or lies behind the film.
-		if (!added && !(cut && isCaption)) {
+		// The words come from a voice beside the row, so the caption goes with the voice: not with its clip, and not with the
+		// music, which is longer than the voice.
+		const heardIn = soundsOf({ caption: element, sounds: sounds.keys() });
+		const sound = heardIn.find((candidate) => voices.has(candidate)) ?? heardIn[0];
+		if (sound) {
+			const moved = sounds.get(sound);
+			if (!moved) return null;
+			// What the cut took away from the beginning of the voice is gone from the caption too.
+			const lost = (moved.trimStart - sound.trimStart) / rateOf(sound);
+			const said = startTime + moved.startTime - sound.startTime - lost;
+			const start = isCut && lost > 0 ? Math.max(said, moved.startTime) : said;
+			const length = Math.min(said + duration, endOf(moved) + Math.max(0, end - endOf(sound))) - start;
+			return length > 0 ? { element, start, length, front: start - said, gives: true, withVoice: endOf(moved) } : null;
+		}
+		// At a cut a caption stays with its words, also when it is the only one or lies behind the film.
+		if (!added && !(isCut && isCaption)) {
 			if (startTime <= halfFrame && Math.abs(end - oldEnd) <= COVER_SLACK_TICKS) {
 				return { element, start: startTime, length: newEnd ? duration + newEnd - oldEnd : duration };
 			}
 			if (startTime >= oldEnd - halfFrame) return { element, start: startTime + newEnd - oldEnd, length: duration };
-		}
-		if (isCaption && isSilent(first.clip)) {
-			// The words come from a voice beside the row, so the caption goes with the voice: not with a short sound below its first
-			// word, and not with the music, which is longer than the voice.
-			const heard = (sound: TimelineElement) => Math.min(end, endOf(sound)) - Math.max(startTime, sound.startTime);
-			const [sound] = [...sounds.keys()].filter((sound) => heard(sound) * 2 >= duration).sort((a, b) => heard(b) - heard(a) || a.duration - b.duration);
-			if (sound) {
-				const moved = sounds.get(sound);
-				if (!moved) return null;
-				// What the trim cut away from the beginning of the voice is gone from the caption too.
-				const lost = (moved.trimStart - sound.trimStart) / rateOf(sound);
-				const said = startTime + moved.startTime - sound.startTime - lost;
-				const isCut = cut && cut.head > 0 && (lost > 0 || startTime > cut.clip.startTime - halfFrame);
-				const start = isCut ? Math.max(said, cut.start) : said;
-				const length = Math.min(said + duration, endOf(moved) + Math.max(0, end - endOf(sound))) - start;
-				return length > 0 ? { element, start, length, front: start - said, gives: true, withVoice: endOf(moved) } : null;
-			}
 		}
 		const endClip = clipAt(end) ?? first;
 		// What ends on a cut ends with the clip before the cut.
@@ -230,28 +238,34 @@ export function moveWithMainTrack({
 		const clipEnd = endOf(first.clip);
 		const isSong = element.type === "audio" && startTime <= halfFrame && (end > clipEnd + halfFrame || (!element.trimStart && end < clipEnd - halfFrame));
 		const head = isLonger || isSong || (first.head < 0 && covers({ element, clip: first.clip })) ? 0 : first.head;
-		const front = Math.max(0, head - (startTime - first.clip.startTime));
-		const lost = head > 0 ? front : 0;
+		// What starts on a deleted clip begins with the next clip that stays.
+		const headEnd = first.next ? first.clip.startTime + head : (row.slice(first.index).find(({ next }) => next)?.clip.startTime ?? oldEnd);
+		const lost = head > 0 ? Math.max(0, headEnd - startTime) : 0;
+		if (lost >= duration) return null;
 		const start = lost ? first.start : timeOn({ ...first, head }, { time: startTime });
 		const shorter = first.next && first.speed === null && !first.head && first.length < first.clip.duration;
 		const cutOff = first.speed === null && start >= first.start + first.length;
 		const on = shorter && inside && last === first ? { start: first.start, length: first.length, cutOff } : undefined;
-		const isOverCut = cut !== undefined && first.index < cut.index && end > cut.clip.startTime + halfFrame;
-		const gives = (first.speed === null && first.length < first.clip.duration) || (isOverCut && cut.head > 0);
+		const cuts = row.slice(first.index + 1).filter(({ clip, head }) => head !== 0 && end > clip.startTime + halfFrame);
+		const gives = (first.speed === null && first.length < first.clip.duration) || cuts.some(({ head }) => head > 0);
 		if (isRetimableElement(element) || (on?.cutOff && !isCaption)) return { element, start, length: duration - lost, front: lost, on, gives };
 		const change = endFrom({ element, first, last }) - start - duration;
 		// On a silent clip the words come from a voice beside the row, and that does not move with the picture.
-		const isVoiceOver = isCaption && isOverCut && isSilent(cut.clip);
-		const mayGrow = !newOrder && !isVoiceOver && (isOverCut || !(sameLength(first) && sameLength(last)));
+		const isVoiceOver = isCaption && cuts.some(({ clip }) => isSilent(clip));
+		const mayGrow = !newOrder && !isVoiceOver && (cuts.length > 0 || !(sameLength(first) && sameLength(last)));
 		const length = duration + (mayGrow ? change : Math.min(0, change));
 		if (length <= 0) return null;
-		const wordTime = isCaption && isOverCut && !isVoiceOver ? (time: number) => (time < cut.clip.startTime ? time : timeOn(clipAt(time) ?? cut, { time })) : undefined;
-		const words = cutOff ? endOf(first.clip) - startTime : front;
+		const from = startTime + lost;
+		const wordTime = isCaption && cuts.length && !isVoiceOver ? (time: number) => (time <= from ? time : from + timeOn(clipAt(time) ?? first, { time }) - start) : undefined;
+		const words = cutOff && first.next ? endOf(first.clip) - startTime : lost;
 		return { element, start, length, front: isCaption ? words : lost, wordTime, scaled: first.speed !== null || last.speed !== null, on, gives };
 	};
 
 	const move = <TTrack extends TimelineTrack>(track: TTrack, sounds = new Map<TimelineElement, TimelineElement | undefined>()): TTrack => {
-		let placed = inOrder<TimelineElement>(track.elements).flatMap((element) => place({ element, sounds }) ?? []);
+		const elements = inOrder<TimelineElement>(track.elements);
+		// Music ends with the film. So the sound of a caption that goes on behind the film is the voice, also for the captions before.
+		const voices = new Set(elements.filter((caption) => endOf(caption) > oldEnd + halfFrame).flatMap((caption) => soundsOf({ caption, sounds: sounds.keys() }).slice(0, 1)));
+		let placed = elements.flatMap((element) => place({ element, sounds, voices }) ?? []);
 		// A caption of a voice gives its place to the words of a clip, or it pushes all later captions away from their words.
 		const withVoice = placed.some((item) => item.withVoice);
 		const isTaken = ({ start }: Placed) => placed.some((other) => !other.withVoice && other.start <= start && start < other.start + other.length);
@@ -302,7 +316,7 @@ export function moveWithMainTrack({
 		for (const item of [...placed].reverse()) {
 			if (!newEnd || (newEnd === oldEnd && !newOrder)) break;
 			// A voice that goes on behind the film keeps its captions.
-			if (!endsWithRow(item) || (cut && item.withVoice && item.withVoice > newEnd + halfFrame)) continue;
+			if (!endsWithRow(item) || (item.withVoice && item.withVoice > newEnd + halfFrame)) continue;
 			const limit = until + (until === newEnd ? Math.max(0, endOf(item.element) - oldEnd) : 0);
 			if (item.start + item.length > limit) {
 				if (limit - item.start < 2 * halfFrame) item.start = Math.max(0, limit - item.length);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { partOf } from "@/test-support/part-of";
 import type { MediaTime } from "@/wasm";
 import type { SceneTracks, TSceneTransition, VideoTrack } from "./types";
 import {
@@ -13,12 +14,12 @@ import {
 // clip-a 2.0s, clip-b ~1.333s, cross-fade 0.2s — the Swift harness asserts
 // clip-b is pulled earlier by exactly the transition duration and the total
 // shrinks by it. This file asserts the TS port produces the same placements.
-const t = (seconds: number) => Math.round(seconds * 120_000) as MediaTime;
+const t = (seconds: number) => partOf<MediaTime>(Math.round(seconds * 120_000));
 
 const clipA = { id: "clip-a", startTime: t(0), duration: t(2.0) };
 const clipB = { id: "clip-b", startTime: t(2.0), duration: t(2.0 / 1.5) };
 
-const fade = (duration: number, after = "clip-a"): TSceneTransition => ({
+const fade = ({ duration, after = "clip-a" }: { duration: number; after?: string }): TSceneTransition => ({
 	id: `tr-${after}`,
 	afterElementId: after,
 	kind: "fade",
@@ -29,7 +30,7 @@ describe("computeMainTrackPlacements (port parity with MainTrackPlacement.swift)
 	it("pulls the incoming clip earlier by exactly the transition duration", () => {
 		const { placements, windows } = computeMainTrackPlacements({
 			elements: [clipA, clipB],
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		expect(windows.length).toBe(1);
 		expect(windows[0].durationTicks).toBe(t(0.2));
@@ -46,17 +47,17 @@ describe("computeMainTrackPlacements (port parity with MainTrackPlacement.swift)
 		const clipC = { id: "clip-c", startTime: t(2.0 + 2.0 / 1.5), duration: t(2.0) };
 		const { placements } = computeMainTrackPlacements({
 			elements: [clipA, clipB, clipC],
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		// clip-c has no incoming transition but starts where compressed clip-b ends
-		expect(placements[2].insertStartTicks).toBe((t(1.8) + t(2.0 / 1.5)) as MediaTime);
+		expect(placements[2].insertStartTicks).toBe(partOf<MediaTime>(t(1.8) + t(2.0 / 1.5)));
 		expect(placements[2].leadingOverlapTicks).toBe(t(0));
 	});
 
 	it("drops a transition whose after-clip was deleted (dormant, no throw)", () => {
 		const { windows } = computeMainTrackPlacements({
 			elements: [clipA, clipB],
-			transitions: [fade(0.2, "deleted-clip")],
+			transitions: [fade({ duration: 0.2, after: "deleted-clip" })],
 		});
 		expect(windows.length).toBe(0);
 	});
@@ -64,7 +65,7 @@ describe("computeMainTrackPlacements (port parity with MainTrackPlacement.swift)
 	it("drops a transition after the LAST clip", () => {
 		const { windows } = computeMainTrackPlacements({
 			elements: [clipA, clipB],
-			transitions: [fade(0.2, "clip-b")],
+			transitions: [fade({ duration: 0.2, after: "clip-b" })],
 		});
 		expect(windows.length).toBe(0);
 	});
@@ -77,7 +78,7 @@ describe("clampedTransitionDuration", () => {
 			prevDuration: t(2),
 			nextDuration: t(4),
 		});
-		expect(clamped).toBe((Math.floor((2 * 120_000) / 2) - 1) as MediaTime);
+		expect(clamped).toBe(partOf<MediaTime>(Math.floor((2 * 120_000) / 2) - 1));
 	});
 
 	it("passes a small duration through unchanged", () => {
@@ -95,7 +96,7 @@ describe("nominal -> output remap", () => {
 	it("shifts starts at/after the incoming clip by the cumulative overlap", () => {
 		const { windows } = computeMainTrackPlacements({
 			elements: [clipA, clipB],
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		const breakpoints = buildNominalToOutputRemap({
 			sortedElements: [clipA, clipB],
@@ -109,7 +110,7 @@ describe("nominal -> output remap", () => {
 });
 
 function makeTracks(): SceneTracks {
-	const main = {
+	const main = partOf<VideoTrack>({
 		id: "track-main",
 		type: "video",
 		kind: "main",
@@ -118,14 +119,14 @@ function makeTracks(): SceneTracks {
 			{ ...clipA, type: "video", params: {} },
 			{ ...clipB, type: "video", params: {} },
 		],
-	} as unknown as VideoTrack;
-	const overlay = {
+	});
+	const overlay = partOf<SceneTracks["overlay"][number]>({
 		id: "track-text",
 		type: "text",
 		kind: "overlay",
 		name: "Text",
 		elements: [{ id: "text-1", startTime: t(2.5), duration: t(1.0), type: "text", params: {} }],
-	} as unknown as SceneTracks["overlay"][number];
+	});
 	return { main, overlay: [overlay], audio: [] };
 }
 
@@ -140,12 +141,12 @@ describe("applyTransitionsToSceneTracks", () => {
 		const tracks = makeTracks();
 		const derived = applyTransitionsToSceneTracks({
 			tracks,
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		expect(derived).not.toBe(tracks);
 		const b = derived.main.elements.find((e) => e.id === "clip-b")!;
 		expect(b.startTime).toBe(t(1.8));
-		const channel = b.animations?.opacity as { keys: Array<{ time: number; value: number }> };
+		const channel = partOf<{ keys: Array<{ time: number; value: number }> }>(b.animations?.opacity);
 		expect(channel).toBeDefined();
 		expect(channel.keys[0].value).toBe(0);
 		expect(channel.keys[1].value).toBe(1);
@@ -159,7 +160,7 @@ describe("applyTransitionsToSceneTracks", () => {
 	it("remaps overlay starts through the step function", () => {
 		const derived = applyTransitionsToSceneTracks({
 			tracks: makeTracks(),
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		expect(derived.overlay[0].elements[0].startTime).toBe(t(2.3));
 	});
@@ -167,9 +168,9 @@ describe("applyTransitionsToSceneTracks", () => {
 	it("the music to the end of the row ends with the last clip, and music that is longer on purpose stays", () => {
 		const tracks = makeTracks();
 		const rowEnd = t(2.0 + 2.0 / 1.5);
-		const put = (id: string, startTime: number, duration: number) => ({ id, type: "audio", elements: [{ id, startTime, duration, type: "audio", params: {} }] });
-		const audio = [put("song", t(0), rowEnd), put("from the second clip", t(2), t(2.0 / 1.5)), put("short", t(0), t(3)), put("longer", t(0), rowEnd + t(1))] as unknown as SceneTracks["audio"];
-		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, audio }, transitions: [fade(0.2)] });
+		const put = ({ id, startTime, duration }: { id: string; startTime: number; duration: number }) => ({ id, type: "audio", elements: [{ id, startTime, duration, type: "audio", params: {} }] });
+		const audio = partOf<SceneTracks["audio"]>([put({ id: "song", startTime: t(0), duration: rowEnd }), put({ id: "from the second clip", startTime: t(2), duration: t(2.0 / 1.5) }), put({ id: "short", startTime: t(0), duration: t(3) }), put({ id: "longer", startTime: t(0), duration: rowEnd + t(1) })]);
+		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, audio }, transitions: [fade({ duration: 0.2 })] });
 		const filmEnd = rowEnd - t(0.2);
 		expect(derived.audio.map(({ elements: [e] }) => [e.id, Number(e.startTime) + Number(e.duration)])).toEqual([
 			["song", filmEnd],
@@ -182,20 +183,20 @@ describe("applyTransitionsToSceneTracks", () => {
 	it("a title over the whole video ends with the last clip, and what stands behind it on purpose stays", () => {
 		const tracks = makeTracks();
 		const rowEnd = t(2.0 + 2.0 / 1.5);
-		const put = (id: string, type: string, startTime: number, duration: number) => ({
+		const put = ({ id, type, startTime, duration }: { id: string; type: string; startTime: number; duration: number }) => ({
 			...tracks.overlay[0],
 			id,
 			elements: [{ id, startTime, duration, type, params: {} }],
 		});
-		const overlay = [
-			put("title", "text", t(0), rowEnd),
-			put("by finger", "text", t(0), rowEnd + 2_000),
-			put("short", "text", t(0), t(2.5)),
-			put("end card", "text", t(0), rowEnd + t(1)),
-			put("after", "text", rowEnd, t(1)),
-			put("film", "video", t(0), rowEnd),
-		] as unknown as SceneTracks["overlay"];
-		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, overlay }, transitions: [fade(0.2)] });
+		const overlay = partOf<SceneTracks["overlay"]>([
+			put({ id: "title", type: "text", startTime: t(0), duration: rowEnd }),
+			put({ id: "by finger", type: "text", startTime: t(0), duration: rowEnd + 2_000 }),
+			put({ id: "short", type: "text", startTime: t(0), duration: t(2.5) }),
+			put({ id: "end card", type: "text", startTime: t(0), duration: rowEnd + t(1) }),
+			put({ id: "after", type: "text", startTime: rowEnd, duration: t(1) }),
+			put({ id: "film", type: "video", startTime: t(0), duration: rowEnd }),
+		]);
+		const derived = applyTransitionsToSceneTracks({ tracks: { ...tracks, overlay }, transitions: [fade({ duration: 0.2 })] });
 		const filmEnd = rowEnd - t(0.2);
 		expect(derived.overlay.map(({ elements: [e] }) => [e.id, Number(e.startTime) + Number(e.duration)])).toEqual([
 			["title", filmEnd],
@@ -215,9 +216,9 @@ describe("applyTransitionsToSceneTracks", () => {
 		};
 		const derived = applyTransitionsToSceneTracks({
 			tracks,
-			transitions: [fade(0.2)],
+			transitions: [fade({ duration: 0.2 })],
 		});
 		const b = derived.main.elements.find((e) => e.id === "clip-b")!;
-		expect(b.animations?.opacity).toBe(userChannel as never);
+		expect(b.animations?.opacity).toBe(partOf(userChannel));
 	});
 });

@@ -2,10 +2,12 @@ import type { FrameRate } from "opencut-wasm";
 import { frameRateToFloat } from "@/fps/utils";
 import { splitAnimationsAtTime } from "@/animation";
 import { getClipTimeAtSourceTime, getSourceSpanAtClipTime } from "@/retime";
-import { isRetimableElement, type SceneTracks, type TimelineElement } from "@/timeline";
+import { isRetimableElement, type SceneTracks, type TimelineElement, type VideoTrack } from "@/timeline";
+import { moveWithMainTrack } from "@/timeline/placement/main-track";
 import { generateUUID } from "@/utils/id";
 import {
 	addMediaTime,
+	mediaTime,
 	mediaTimeFromSeconds,
 	mediaTimeToSeconds,
 	roundMediaTime,
@@ -155,7 +157,9 @@ function sliceAnimations({
  * The main track is magnetic (founder, 2026-08-22: "split a clip twice and
  * cut the middle clip — the 2 clips don't snap together"), so removing dead
  * space from a main-track clip closes the hole for the WHOLE track, not just
- * between the new pieces. Free-position tracks keep their own layout: the
+ * between the new pieces, and the texts, captions, sounds and layers go with
+ * their clips as at Delete (`moveWithMainTrack`): a gap is a clip that is
+ * deleted. Free-position tracks keep their own layout: the
  * pieces occupy the span the clip started at and nothing else on that track
  * moves.
  *
@@ -167,10 +171,12 @@ export function applyDeadSpaceCutToTracks({
 	tracks,
 	ref,
 	pieces,
+	fps,
 }: {
 	tracks: SceneTracks;
 	ref: { trackId: string; elementId: string };
 	pieces: TimelineElement[];
+	fps: FrameRate;
 }): SceneTracks {
 	const splice = <T extends { id: string; elements: TimelineElement[] }>(track: T): T =>
 		track.id !== ref.trackId
@@ -182,6 +188,7 @@ export function applyDeadSpaceCutToTracks({
 					),
 				};
 
+	if (tracks.main.id !== ref.trackId) return { main: tracks.main, overlay: tracks.overlay.map(splice), audio: tracks.audio.map(splice) };
 	const main = splice(tracks.main);
 	let cursor = ZERO_MEDIA_TIME;
 	const rebutted = [...main.elements]
@@ -192,9 +199,28 @@ export function applyDeadSpaceCutToTracks({
 			return next;
 		});
 
-	return {
+	return moveWithMainTrack({
+		tracks: { ...tracks, main: { ...tracks.main, elements: tracks.main.elements.flatMap((clip) => (clip.id === ref.elementId ? splitAtGaps({ clip, pieces }) : [clip])) } },
 		main: { ...main, elements: rebutted },
-		overlay: tracks.overlay.map(splice),
-		audio: tracks.audio.map(splice),
+		fps,
+	});
+}
+
+/** The clip before the cut as the kept pieces at their old place, with a clip for each gap between them. */
+function splitAtGaps({ clip, pieces }: { clip: VideoTrack["elements"][number]; pieces: TimelineElement[] }): VideoTrack["elements"] {
+	const end = clip.startTime + clip.duration;
+	const row: VideoTrack["elements"] = [];
+	let from: number = clip.startTime;
+	const add = ({ id, until }: { id: string; until: number }) => {
+		if (until > from) row.push({ ...clip, id, startTime: mediaTime({ ticks: from }), duration: mediaTime({ ticks: until - from }) });
+		from = Math.max(from, until);
 	};
+	for (const { id, trimStart, duration } of pieces) {
+		const source = subMediaTime({ a: trimStart, b: clip.trimStart });
+		const start = clip.startTime + roundMediaTime({ time: getClipTimeAtSourceTime({ sourceTime: source, retime: isRetimableElement(clip) ? clip.retime : undefined }) });
+		add({ id: `before ${id}`, until: start });
+		add({ id, until: Math.min(end, start + duration) });
+	}
+	add({ id: `after ${clip.id}`, until: end });
+	return row;
 }

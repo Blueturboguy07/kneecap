@@ -372,12 +372,17 @@ class StorageService {
 		const { mediaMetadataAdapter, mediaAssetsAdapter } =
 			this.getProjectMediaAdapters({ projectId });
 
-		const [file, metadata] = await Promise.all([
-			mediaAssetsAdapter.get(id),
-			mediaMetadataAdapter.get(id),
-		]);
-
-		if (!file || !metadata) return null;
+		const metadata = await mediaMetadataAdapter.get(id);
+		if (!metadata) return null;
+		// The stored file of an import on the phone is only an empty stand-in, so the import is still there without it.
+		const isOnPhone = Boolean(metadata.nativeRelativePath || metadata.url);
+		const stored = await mediaAssetsAdapter.get(id).catch((error) => {
+			if (!isOnPhone) throw error;
+			console.warn("The stand-in of a file on the phone cannot be read:", error);
+			return null;
+		});
+		const file = stored ?? (isOnPhone ? new File([], metadata.name) : null);
+		if (!file) return null;
 
 		// Native-custody asset: the stored file is the zero-byte stub and the
 		// playable bytes live on the native filesystem. Prefer re-anchoring
@@ -462,10 +467,13 @@ class StorageService {
 		};
 	}
 
+	/** `onUnreadable`: one file that cannot be read does not stop the others. Without it, this fails. */
 	async loadAllMediaAssets({
 		projectId,
+		onUnreadable,
 	}: {
 		projectId: string;
+		onUnreadable?: (error: unknown) => void;
 	}): Promise<MediaAsset[]> {
 		const { mediaMetadataAdapter } = this.getProjectMediaAdapters({
 			projectId,
@@ -475,9 +483,13 @@ class StorageService {
 		const mediaItems: MediaAsset[] = [];
 
 		for (const id of mediaIds) {
-			const item = await this.loadMediaAsset({ projectId, id });
-			if (item) {
-				mediaItems.push(item);
+			try {
+				const item = await this.loadMediaAsset({ projectId, id });
+				if (item) mediaItems.push(item);
+				else onUnreadable?.(new Error(`The file of media asset ${id} is not there`));
+			} catch (error) {
+				if (!onUnreadable) throw error;
+				onUnreadable(error);
 			}
 		}
 

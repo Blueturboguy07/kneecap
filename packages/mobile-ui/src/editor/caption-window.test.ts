@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { TranscriptSegment } from "@kneecap/native-bridge";
 import { windowSegmentsToClip } from "./caption-window";
 
-const word = (text: string, startMicros: number, endMicros: number) => ({
+const word = ({ text, startMicros, endMicros }: { text: string; startMicros: number; endMicros: number }) => ({
 	text,
 	startMicros,
 	endMicros,
@@ -19,10 +19,10 @@ const segment = (words: ReturnType<typeof word>[]): TranscriptSegment => ({
 
 describe("windowSegmentsToClip (trim-aware caption alignment)", () => {
 	const source = [segment([
-		word("before", 0, 900_000),
-		word("hello", 1_000_000, 1_400_000),
-		word("world", 1_500_000, 2_000_000),
-		word("after", 3_500_000, 4_000_000),
+		word({ text: "before", startMicros: 0, endMicros: 900_000 }),
+		word({ text: "hello", startMicros: 1_000_000, endMicros: 1_400_000 }),
+		word({ text: "world", startMicros: 1_500_000, endMicros: 2_000_000 }),
+		word({ text: "after", startMicros: 3_500_000, endMicros: 4_000_000 }),
 	])];
 
 	it("keeps only words inside the trim window and shifts them clip-relative", () => {
