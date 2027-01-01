@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.kneecap.app.edl.Edl
 import dev.kneecap.app.edl.EdlAsset
 import dev.kneecap.app.edl.EdlAssetKind
@@ -86,7 +87,8 @@ class ExportGoldenFrameInstrumentedTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         sourceClip = File(context.cacheDir, "golden_source_${System.nanoTime()}.mp4")
-        context.resources.openRawResource(R.raw.test_clip).use { input ->
+        // The clip is in the test app: the main app has another file, or none, with this number.
+        InstrumentationRegistry.getInstrumentation().context.resources.openRawResource(R.raw.test_clip).use { input ->
             sourceClip.outputStream().use { output -> input.copyTo(output) }
         }
         outputFile = File(context.cacheDir, "golden_export_${System.nanoTime()}.mp4")
@@ -290,8 +292,8 @@ class ExportGoldenFrameInstrumentedTest {
         // emitting Done, so this is a second, test-side confirmation.
         val probed = MediaProbe.probe(done.outputFile, mimeTypeHint = "video/mp4")
         assertTrue(
-            "expected an ~2s output (source is two 1s segments), was ${probed.durationMicros}us",
-            Math.abs(probed.durationMicros - 2_000_000L) < 300_000L,
+            "expected an ~1.8s output (two 1s segments that lie over each other for 200ms), was ${probed.durationMicros}us",
+            Math.abs(probed.durationMicros - 1_800_000L) < 150_000L,
         )
         assertTrue(probed.hasAudio)
 
