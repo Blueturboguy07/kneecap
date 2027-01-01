@@ -22,6 +22,7 @@ import { Component, StrictMode, useEffect, useRef, useState, type ReactNode } fr
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
+	deleteProjectsWithMedia,
 	EditorCore,
 	loadedMediaFaultText,
 	mediaTimeToSeconds,
@@ -52,19 +53,20 @@ import { UpdateCard, useUpdateFree } from "../publik/update";
 
 const NOOP_BOOTSTRAP = async () => {};
 
-const UNUSED_MEDIA_REMOVED = "kneecap-unused-media-removed";
-/** Asked at the start, before the person can import something. Null: done before, or not an iPhone. */
+/** The files that no project named at the last start. */
+const UNUSED_MEDIA = "kneecap-unused-media";
+/** Asked at the start, before the person can import something. Null: not an iPhone. */
 let mediaAtStart: Promise<string[] | null> = Promise.resolve(null);
 
-/** One time, when the list of projects is there: removes the files that belong to no project. */
-async function removeUnusedMediaOnce(): Promise<void> {
+/** One time for each start, when the list of projects is there: removes the files that belong to no project. */
+async function removeMediaOfNoProject(): Promise<void> {
 	try {
 		const stored = await mediaAtStart;
+		mediaAtStart = Promise.resolve(null);
 		const { removeMedia } = await getNativeBridge();
-		if (!stored || !removeMedia || localStorage.getItem(UNUSED_MEDIA_REMOVED)) return;
-		const bytes = await removeUnusedMedia({ stored, removeMedia });
-		localStorage.setItem(UNUSED_MEDIA_REMOVED, "1");
-		console.log(`[kneecap-storage] files of no project removed: ${Math.round(bytes / 1_048_576)} MB`);
+		if (!stored || !removeMedia) return;
+		const unusedBefore = JSON.parse(localStorage.getItem(UNUSED_MEDIA) ?? "[]");
+		localStorage.setItem(UNUSED_MEDIA, JSON.stringify(await removeUnusedMedia({ stored, unusedBefore, removeMedia })));
 	} catch (error) {
 		// Nothing is lost: the next start tries again.
 		console.error("Could not remove the files of no project:", error);
@@ -225,7 +227,7 @@ function HomeScreen({
 		// changes identity, so omitting it from the deps array is safe (this
 		// app's eslint scope doesn't load the react-hooks plugin, hence a plain
 		// comment instead of a rule disable).
-		void editor.project.loadAllProjects().then(removeUnusedMediaOnce);
+		void editor.project.loadAllProjects().then(removeMediaOfNoProject);
 	}, []);
 
 	// The step "Found a bug? Have an idea?": once, on a quiet home page, after the first-run screen.
@@ -335,7 +337,10 @@ function HomeScreen({
 							onOpen={() => void run(() => openProject(p.id), { open: true })}
 							onDelete={() => {
 								if (!window.confirm(`Delete “${p.name}”? This can’t be undone.`)) return;
-								void run(() => editor.project.deleteProjects({ ids: [p.id] }), { open: false });
+								void run(
+									async () => deleteProjectsWithMedia({ editor, ids: [p.id], removeMedia: (await getNativeBridge()).removeMedia }),
+									{ open: false },
+								);
 							}}
 						/>
 					))}
@@ -355,7 +360,7 @@ function HomeScreen({
  * round 21's swipe-to-delete — a swipe gesture has no natural home on a
  * grid cell, and swipe-left on a two-up grid fights horizontal wobble
  * while scrolling. Delete still confirms before calling the engine's
- * permanent `deleteProjects` (it removes the project AND its media custody).
+ * permanent `deleteProjectsWithMedia` (it removes the project AND its files).
  */
 function ProjectCard({
 	name,
@@ -497,10 +502,8 @@ export function mountApp() {
 	// font for that frame — @font-face alone only loads on first CSS use,
 	// which never happens for canvas-drawn text.
 	void loadFonts({ families: ["Albert Sans"] });
-	if (!localStorage.getItem(UNUSED_MEDIA_REMOVED)) {
-		mediaAtStart = getNativeBridge().then((bridge) => bridge.listMedia?.() ?? null);
-		mediaAtStart.catch(() => {});
-	}
+	mediaAtStart = getNativeBridge().then((bridge) => bridge.listMedia?.() ?? null);
+	mediaAtStart.catch(() => {});
 	// Anchor persisted container-RELATIVE media paths to THIS install's
 	// custody root before any project load needs them (iOS rotates the
 	// container UUID every update/reinstall — media/native-paths.ts). Fire

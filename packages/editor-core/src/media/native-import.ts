@@ -498,20 +498,51 @@ export async function importMediaFromNative({
 	return addLoadedMedia({ editor, projectId, media: await loadMediaFromNative(params), onFault });
 }
 
+type RemoveMedia = (params: { ids: string[] }) => Promise<number>;
+
 /**
- * Removes the files of imports that no project names, and answers their bytes. Up to 1.0.17 the app lost each photo and
- * film on an iPhone before iOS 26, but its copy stayed; the files of deleted projects stayed too.
+ * Removes the files of imports that no project names, and answers the ids of the other files of no project.
  * `stored`: the ids of all files, asked before an import could start. So the file of an import of now is not in it.
+ * `unusedBefore`: the answer at the last start of the app. Then a file goes only when two starts found no project for it.
+ * Such files come from an app that stopped during an import, from a full store and from a clip that Undo took out.
  * When one project cannot be read, this fails and nothing is removed.
  */
 export async function removeUnusedMedia({
 	stored,
+	unusedBefore = stored,
 	removeMedia,
 }: {
 	stored: string[];
-	removeMedia: (params: { ids: string[] }) => Promise<number>;
-}): Promise<number> {
+	unusedBefore?: string[];
+	removeMedia: RemoveMedia;
+}): Promise<string[]> {
 	const inUse = await storageService.uuidsInUse();
-	const ids = stored.filter((id) => !inUse.has(id.toUpperCase()));
-	return ids.length > 0 ? removeMedia({ ids }) : 0;
+	const unused = stored.filter((id) => !inUse.has(id.toUpperCase()));
+	const before = new Set(unusedBefore);
+	const ids = unused.filter((id) => before.has(id));
+	if (ids.length > 0) await removeMedia({ ids });
+	return unused.filter((id) => !before.has(id));
+}
+
+/**
+ * Deletes projects and then their files. A file stays when another project names it: a copy of a project uses the same files.
+ * When the files cannot be found or removed, the projects still go away, and a later start of the app removes the files.
+ */
+export async function deleteProjectsWithMedia({
+	editor,
+	ids,
+	removeMedia,
+}: {
+	editor: { project: Pick<EditorCore["project"], "deleteProjects"> };
+	ids: string[];
+	removeMedia?: RemoveMedia;
+}): Promise<void> {
+	const named = removeMedia ? await storageService.uuidsInUse().catch(() => null) : null;
+	await editor.project.deleteProjects({ ids });
+	if (!named || !removeMedia) return;
+	try {
+		await removeUnusedMedia({ stored: [...named], removeMedia });
+	} catch (error) {
+		console.error("Could not remove the files of the deleted project:", error);
+	}
 }
