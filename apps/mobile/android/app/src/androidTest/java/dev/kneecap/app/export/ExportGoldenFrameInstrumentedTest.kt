@@ -292,8 +292,8 @@ class ExportGoldenFrameInstrumentedTest {
         // emitting Done, so this is a second, test-side confirmation.
         val probed = MediaProbe.probe(done.outputFile, mimeTypeHint = "video/mp4")
         assertTrue(
-            "expected an ~1.8s output (two 1s segments that lie over each other for 200ms), was ${probed.durationMicros}us",
-            Math.abs(probed.durationMicros - 1_800_000L) < 150_000L,
+            "expected an ~2s output (the title is 2s long, the clips end after 1.8s), was ${probed.durationMicros}us",
+            Math.abs(probed.durationMicros - 2_000_000L) < 150_000L,
         )
         assertTrue(probed.hasAudio)
 
