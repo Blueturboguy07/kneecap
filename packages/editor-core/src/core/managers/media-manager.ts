@@ -95,17 +95,26 @@ export class MediaManager {
 		this.editor.command.execute({ command });
 	}
 
+	/** Files of the open project that could not be read. Their clips show nothing. */
+	unreadable = 0;
+
 	async loadProjectMedia({ projectId }: { projectId: string }): Promise<void> {
 		this.isLoading = true;
+		this.unreadable = 0;
 		this.notify();
 
 		try {
 			const mediaAssets = await storageService.loadAllMediaAssets({
 				projectId,
+				onUnreadable: (error) => {
+					this.unreadable++;
+					console.error("Failed to load a media asset:", error);
+				},
 			});
 			this.assets = mediaAssets;
 			this.notify();
 		} catch (error) {
+			this.unreadable++;
 			console.error("Failed to load media assets:", error);
 		} finally {
 			this.isLoading = false;

@@ -33,6 +33,7 @@ export function fakeIndexedDB(disk: FakeDisk) {
 						if (!rows) throw new Error("One of the specified object stores was not found.");
 						return { objectStore: () => ({
 							put: (row: { id: string }) => { rows.set(row.id, row); return answer(undefined); },
+							get: (id: string) => answer(rows.get(id)),
 							getAll: () => answer([...rows.values()]),
 							getAllKeys: () => answer([...rows.keys()]),
 						}) };
