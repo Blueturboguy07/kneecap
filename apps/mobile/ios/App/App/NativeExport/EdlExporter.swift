@@ -396,6 +396,9 @@ public enum EdlExporter {
 			// loops at once is the fix, and is also the more standard
 			// AVFoundation multi-track transcode shape.
 			try await ExportWatch.run(patience: patience, handle: handle) { watch in
+				// Here and not where the try ends: AVFoundation crashes when a reader is cancelled while a thread still waits in it. So
+				// a reader that hangs for ever stays as it is, with its thread, and the next try has a new one.
+				defer { if reader.status == .reading { reader.cancelReading() } }
 				try await withThrowingTaskGroup(of: Void.self) { group in
 					group.addTask {
 						try await runPhase(
@@ -431,8 +434,6 @@ public enum EdlExporter {
 				}
 			}
 		} catch {
-			// Not on this thread: when the reader hangs, its own cancel can wait too.
-			DispatchQueue.global(qos: .utility).async { reader.cancelReading() }
 			writer.cancelWriting()
 			try? FileManager.default.removeItem(at: outputURL)
 			throw error

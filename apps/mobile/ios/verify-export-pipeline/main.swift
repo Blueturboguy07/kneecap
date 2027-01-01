@@ -772,9 +772,13 @@ for place in ["main", "layer", "sound"] {
 	check(abs(on - 440) < 30, "\(place), switch on: 440 Hz at 2x stays 440 Hz (got \(Int(on)) Hz)")
 }
 
-// --- 17. A faster clip of a film had a short silence after its start (up to 1.0.23: 0.07 to 0.14 s). ---
+// --- 17. A faster clip of a film had a short silence after its start (up to 1.0.23: 0.07 to 0.2 s). ---
 print("== 17. The sound of a faster clip has no hole ==")
-for speed in [2, 4] {
+func soundFiles() throws -> [String] {
+	try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).filter { $0.hasPrefix("kneecap-sound-") }.sorted()
+}
+let soundFilesBefore = try soundFiles()
+for speed in [2, 4, 5] {
 	var fastJson = edlJson
 	var main = (edlJson["tracks"] as! [[String: Any]])[0]
 	let assetId = (edlJson["assets"] as! [[String: Any]])[0]["assetId"] as! String
@@ -787,11 +791,10 @@ for speed in [2, 4] {
 	fastJson["overlays"] = [] as [[String: Any]]
 	let fastURL = workDir.appendingPathComponent("fast-\(speed).mp4")
 	_ = try await EdlExporter.export(edl: try EdlDecoder.decode(jsObject: fastJson), resolveAssetURL: { _ in fixtureURL }, outputURL: fastURL)
-	let silence = try longestSilence(in: fastURL, from: 0.02, to: 4.0 / Double(speed) - 0.05)
+	let silence = try longestSilence(in: fastURL, from: 0.02, to: 4.0 / Double(speed) - 0.005)
 	check(silence < 0.01, "\(speed)x: the longest silence is \(String(format: "%.3f", silence)) s")
 }
-let copies = try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path).filter { $0.hasPrefix("kneecap-sound-") }
-check(copies.isEmpty, "the sound files of the faster clips are gone after the export")
+check(try soundFiles() == soundFilesBefore, "the sound files of the faster clips are gone after the export")
 
 // --- 18. The reader of AVFoundation can wait for a picture for ever. Here it waits on purpose. ---
 print("== 18. An export that stops starts again one time, then it ends with an error; Cancel ends it at once ==")
@@ -808,6 +811,24 @@ do {
 				edl: edl, resolveAssetURL: { _ in fixture }, outputURL: stalledURL, handle: handle, onProgress: { seen.add($0) }
 			))
 		} catch { return .failure(error) }
+	}
+
+	// The cause: AVFoundation uses a composed picture again when a slow clip gives the same picture twice.
+	for (clipSpeed, isSlow) in [(1, false), (2, true)] {
+		var json = edlJson
+		var main = (edlJson["tracks"] as! [[String: Any]])[0]
+		let assetId = (edlJson["assets"] as! [[String: Any]])[0]["assetId"] as! String
+		main["clips"] = [clipDict(
+			id: "one", assetId: assetId, start: t(0), duration: t(Double(clipSpeed)), sourceStart: t(0), sourceEnd: t(1.0),
+			speedNum: 1, speedDen: clipSpeed, volumeDb: 0, effects: []
+		)]
+		json["tracks"] = [main]
+		json["transitions"] = [] as [[String: Any]]
+		json["overlays"] = [] as [[String: Any]]
+		let one = try EdlDecoder.decode(jsObject: json)
+		let pictures = try VideoCompositionBuilder.build(edl: one, built: try await CompositionBuilder.build(edl: one, resolveAssetURL: { _ in fixture }), resolveAssetURL: { _ in fixture })
+		let eachPicture = pictures.instructions.allSatisfy { ($0 as! EdlVideoCompositionInstruction).containsTweening }
+		check(eachPicture == isSlow, isSlow ? "a slow clip: each picture is composed" : "a clip at 1x: AVFoundation may use a picture again")
 	}
 
 	EdlExporter.patience = [1, 1]

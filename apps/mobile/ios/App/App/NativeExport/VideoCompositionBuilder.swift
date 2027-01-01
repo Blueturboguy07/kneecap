@@ -329,6 +329,12 @@ public enum VideoCompositionBuilder {
 
 		segments.sort { $0.startTicks < $1.startTicks }
 
+		// A slow clip gives the same picture several times. When AVFoundation may use a composed picture again, its reader at times
+		// waits for ever for the next one (on a Mac 6 of 1,400 exports; 0 of 1,400 when each picture is composed).
+		if edl.tracks.contains(where: { $0.clips.contains { $0.speed.numerator < $0.speed.denominator } }) {
+			for segment in segments { segment.instruction.containsTweening = true }
+		}
+
 		let composition = AVMutableVideoComposition()
 		composition.customVideoCompositorClass = EdlTransitionCompositor.self
 		composition.instructions = segments.map(\.instruction)
