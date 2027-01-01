@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type {
 	AudioTrack,
+	CaptionElement,
+	CaptionTrack,
 	SceneTracks,
+	TimelineElement,
 	UploadAudioElement,
 	VideoElement,
 	VideoTrack,
@@ -235,6 +238,7 @@ describe("applyDeadSpaceCutToTracks", () => {
 			tracks: before,
 			ref: { trackId: "main-track", elementId: "b" },
 			pieces,
+			fps: FPS,
 		});
 		const laid = after.main.elements.map((el) => [
 			el.id,
@@ -280,6 +284,7 @@ describe("applyDeadSpaceCutToTracks", () => {
 			tracks: before,
 			ref: { trackId: "audio-track", elementId: "voice" },
 			pieces,
+			fps: FPS,
 		});
 		const elements = after.audio[0].elements;
 		expect(elements.length).toBe(3);
@@ -290,15 +295,42 @@ describe("applyDeadSpaceCutToTracks", () => {
 		expect(sec(elements[2].startTime)).toBeCloseTo(30, 6);
 	});
 
-	test("does not touch a track the clip isn't on", () => {
+	// Up to 1.0.25 only the clips moved: the later sounds and captions lay on other pictures.
+	test("the sounds and captions go with their pieces, and each word stays on its picture", () => {
+		const at = (seconds: number) => mediaTimeFromSeconds({ seconds });
 		const target = buildVideoElement({ id: "x", startTime: ZERO_MEDIA_TIME });
-		const other = buildAudioElement({ id: "y", startTime: mediaTimeFromSeconds({ seconds: 40 }) });
-		const before = buildTracks({ main: [target], audio: [other] });
-		const after = applyDeadSpaceCutToTracks({
-			tracks: before,
-			ref: { trackId: "main-track", elementId: "x" },
-			pieces: planDeadSpaceCut({ element: target, segments: [{ startSec: 1, endSec: 4 }], fps: FPS }),
+		const next = buildVideoElement({ id: "next", startTime: at(10), duration: at(5) });
+		const sound = (id: string, start: number, length: number) => buildAudioElement({ id, startTime: at(start), duration: at(length) });
+		const caption = (id: string, start: number, length: number, words: number[]): CaptionElement => ({
+			id,
+			type: "caption",
+			name: id,
+			startTime: at(start),
+			duration: at(length),
+			trimStart: ZERO_MEDIA_TIME,
+			trimEnd: ZERO_MEDIA_TIME,
+			params: {},
+			words: words.map((time) => ({ text: `at ${start + time}`, startTime: at(time), endTime: at(time + 0.5) })),
 		});
-		expect(after.audio[0].elements).toEqual(before.audio[0].elements);
+		const captions: CaptionTrack = { id: "captions", type: "caption", name: "Captions", hidden: false, elements: [caption("a", 1, 1, [0]), caption("over the gap", 3, 5, [0, 4]), caption("last", 11, 1, [0])] };
+		const tracks = buildTracks({ main: [target, next], audio: [sound("song", 0, 15), sound("in the gap", 5, 1)] });
+		const after = applyDeadSpaceCutToTracks({
+			tracks: { ...tracks, overlay: [captions], audio: [...tracks.audio, { ...tracks.audio[0], id: "more", elements: [sound("over the end", 6, 2), sound("later", 12, 1)] }] },
+			ref: { trackId: "main-track", elementId: "x" },
+			pieces: planDeadSpaceCut({ element: target, segments: [{ startSec: 1, endSec: 4 }, { startSec: 6.5, endSec: 9 }], fps: FPS }),
+			fps: FPS,
+		});
+		const places = [...after.audio, ...after.overlay].flatMap((track): TimelineElement[] => track.elements).map((e) => [e.id, sec(e.startTime), sec(e.duration), sec(e.trimStart)]);
+		// The film is now x 1-4, x 6.5-9, next: 0-3, 3-5.5, 5.5-10.5.
+		expect(places).toEqual([
+			["song", 0, 10.5, 0],
+			["over the end", 3, 1.5, 0.5],
+			["later", 7.5, 1, 0],
+			["a", 0, 1, 0],
+			["over the gap", 2, 2.5, 0],
+			["last", 6.5, 1, 0],
+		]);
+		const [track] = after.overlay;
+		expect(track.type === "caption" && track.elements[1].words.map((word) => [word.text, sec(word.startTime)])).toEqual([["at 3", 0], ["at 7", 1.5]]);
 	});
 });

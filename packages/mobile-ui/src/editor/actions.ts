@@ -1429,7 +1429,8 @@ function resolveDeadSpaceSource({
  *
  * The main track re-butts end to end afterwards — same magnetic rule as
  * `deleteSelected`, since removing dead space IS a delete and the founder's
- * "the 2 clips don't snap together" complaint applies identically here.
+ * "the 2 clips don't snap together" complaint applies identically here. The
+ * texts, captions, sounds and layers go with their clips, as at Delete.
  * Free-position tracks (overlay/audio) keep their own place: the pieces
  * start where the clip started and the rest of that track doesn't move.
  *
@@ -1497,10 +1498,11 @@ export async function cutDeadSpace({
 	}
 
 	const before = editor.scenes.getActiveScene().tracks;
+	const { fps } = editor.project.getActive().settings;
 	editor.command.execute({
 		command: new TracksSnapshotCommand({
 			before,
-			after: applyDeadSpaceCutToTracks({ tracks: before, ref, pieces }),
+			after: applyDeadSpaceCutToTracks({ tracks: before, ref, pieces, fps }),
 		}),
 	});
 	editor.selection.setSelectedElements({
