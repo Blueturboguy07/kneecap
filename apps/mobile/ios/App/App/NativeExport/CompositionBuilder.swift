@@ -50,6 +50,9 @@ public struct BuiltComposition {
 	/// document, never the caller's original one, so overlay timing stays
 	/// in sync with a main track that transitions have compressed.
 	public var remappedEdl: EdlDocument
+	/// The sound files of the faster clips (see `SoundCopy`). The exporter
+	/// deletes them when the film is written.
+	public var temporaryFiles: [URL]
 }
 
 public enum CompositionBuilderError: Error, CustomStringConvertible {
@@ -101,6 +104,15 @@ public enum CompositionBuilder {
 			let avAsset = AVURLAsset(url: url)
 			avAssetCache[assetId] = avAsset
 			return avAsset
+		}
+
+		// The sound of a faster clip, in a file of its own (see `SoundCopy`).
+		var soundCopies: [String: SoundCopy] = [:]
+		func soundTrack(_ track: AVAssetTrack, of clip: EdlClip, in asset: AVURLAsset) async throws -> AVAssetTrack {
+			guard let id = clip.assetId, clip.speed.numerator > clip.speed.denominator,
+				  try await !asset.loadTracks(withMediaType: .video).isEmpty else { return track }
+			if soundCopies[id] == nil { soundCopies[id] = await SoundCopy.make(of: track, in: asset) }
+			return soundCopies[id]?.track ?? track
 		}
 
 		guard let mainTrack = edl.tracks.first(where: { $0.kind == "main" && $0.trackType == "video" }) else {
@@ -177,7 +189,7 @@ public enum CompositionBuilder {
 			}
 
 			if let audioTrack, !clip.muted {
-				try audioLane.insertTimeRange(sourceRange, of: audioTrack, at: insertAt)
+				try await audioLane.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
 				if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
 					let insertedRange = CMTimeRange(start: insertAt, duration: sourceRange.duration)
 					audioLane.scaleTimeRange(insertedRange, toDuration: targetDuration)
@@ -237,7 +249,7 @@ public enum CompositionBuilder {
 					ticksPerSecond: tps
 				)
 				let insertAt = EdlTime.cmTime(ticks: remapTick(clip.startTicks), ticksPerSecond: tps)
-				try compTrack.insertTimeRange(sourceRange, of: audioTrack, at: insertAt)
+				try await compTrack.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
 				let targetDuration = EdlTime.cmTime(ticks: clip.durationTicks, ticksPerSecond: tps)
 				if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
 					compTrack.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
@@ -286,7 +298,7 @@ public enum CompositionBuilder {
 				if !clip.muted, let audioTrack = assetTracks.first(where: { $0.mediaType == .audio }) {
 					if overlayAudioLane == nil { overlayAudioLane = AudioLane(composition) }
 					if let (audioLane, audioParams) = overlayAudioLane?.forClip(clip) {
-						try audioLane.insertTimeRange(sourceRange, of: audioTrack, at: insertAt)
+						try await audioLane.insertTimeRange(sourceRange, of: soundTrack(audioTrack, of: clip, in: avAsset), at: insertAt)
 						if sourceRange.duration != targetDuration, sourceRange.duration.seconds > 0 {
 							audioLane.scaleTimeRange(CMTimeRange(start: insertAt, duration: sourceRange.duration), toDuration: targetDuration)
 						}
@@ -486,7 +498,8 @@ public enum CompositionBuilder {
 			stillPacerTrackID: stillPacerTrackID,
 			backgroundOnlyRanges: backgroundOnlyRanges,
 			audioMix: audioMix,
-			remappedEdl: remappedEdl
+			remappedEdl: remappedEdl,
+			temporaryFiles: soundCopies.values.map(\.asset.url)
 		)
 	}
 
@@ -511,6 +524,50 @@ public enum CompositionBuilder {
 
 		func forClip(_ clip: EdlClip) -> Track {
 			clip.maintainPitch || clip.speed.numerator == clip.speed.denominator ? keepsPitch : followsSpeed
+		}
+	}
+
+	/// The sound of a film in a file of its own, packet for packet, with no new encoding.
+	///
+	/// In a film the sound lies in pieces between the pictures. When a clip plays faster, the sound mixer of AVFoundation gets
+	/// the second piece too late and puts silence there: 0.07 to 0.14 s, a short time after the start of the clip (measured
+	/// at 1.5x, 2x and 4x; a file with only sound never has it). When the copy fails, the clip uses the sound in its film.
+	private struct SoundCopy {
+		let asset: AVURLAsset
+		let track: AVAssetTrack
+
+		static func make(of track: AVAssetTrack, in film: AVURLAsset) async -> SoundCopy? {
+			let url = FileManager.default.temporaryDirectory.appendingPathComponent("kneecap-sound-\(UUID().uuidString).mov")
+			do {
+				let reader = try AVAssetReader(asset: film)
+				let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+				let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+				let format = try await track.load(.formatDescriptions).first
+				let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
+				input.expectsMediaDataInRealTime = false
+				guard reader.canAdd(output), writer.canAdd(input) else { return nil }
+				reader.add(output)
+				writer.add(input)
+				guard reader.startReading(), writer.startWriting() else { return nil }
+				writer.startSession(atSourceTime: .zero)
+				try await WriterFeed.run(
+					input, of: writer, label: "app.kneecap.export.sound",
+					broken: { EdlExportError.writerFailed(EdlExporter.describe(writer.error)) }
+				) {
+					guard let sample = output.copyNextSampleBuffer() else { return false }
+					return input.append(sample)
+				}
+				await writer.finishWriting()
+				guard reader.status == .completed, writer.status == .completed else {
+					throw EdlExportError.writerFailed(EdlExporter.describe(reader.error ?? writer.error))
+				}
+				let asset = AVURLAsset(url: url)
+				if let copy = try await asset.loadTracks(withMediaType: .audio).first { return SoundCopy(asset: asset, track: copy) }
+			} catch {
+				print("[kneecap-export] no copy of the sound: \(error)")
+			}
+			try? FileManager.default.removeItem(at: url)
+			return nil
 		}
 	}
 

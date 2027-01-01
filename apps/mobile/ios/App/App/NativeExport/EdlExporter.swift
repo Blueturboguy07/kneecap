@@ -36,6 +36,7 @@ public enum EdlExportError: Error, CustomStringConvertible {
 	case readerFailed(String)
 	case writerFailed(String)
 	case integrityCheckFailed(String)
+	case stalled(Double)
 	case cancelled
 
 	public var description: String {
@@ -46,6 +47,7 @@ public enum EdlExportError: Error, CustomStringConvertible {
 		case .readerFailed(let m): return "reader failed: \(m)"
 		case .writerFailed(let m): return "writer failed: \(m)"
 		case .integrityCheckFailed(let m): return "export produced a file that failed the output integrity re-probe: \(m)"
+		case .stalled(let seconds): return "no new picture or sound came for \(Int(seconds)) s"
 		case .cancelled: return "export was cancelled"
 		}
 	}
@@ -70,7 +72,91 @@ public final class EdlExportHandle: @unchecked Sendable {
 	}
 }
 
+/// Watches one try of an export. `AVAssetReader` can wait for a picture for ever: on a Mac about 1 of 130 exports with a slow
+/// clip stopped like this, with the sound already finished, and nothing ended the wait. So the try ends here and not in the
+/// thread that reads: when the work is done or fails, at once when the person presses Cancel, and when no picture and no
+/// sound came for `patience` seconds.
+final class ExportWatch: @unchecked Sendable {
+	private let lock = NSLock()
+	private var continuation: CheckedContinuation<Void, Error>?
+	private var ended = false
+	private var quietTicks = 0
+	private static let tick = 0.1
+
+	static func run(
+		patience: Double,
+		handle: EdlExportHandle,
+		work: @escaping @Sendable (ExportWatch) async throws -> Void
+	) async throws {
+		let watch = ExportWatch()
+		let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "app.kneecap.export.watch"))
+		defer { timer.cancel() }
+		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+			watch.continuation = continuation
+			timer.schedule(deadline: .now() + tick, repeating: tick)
+			// It counts ticks, not time: while iOS holds the app in the background nothing runs, and that is not a stall.
+			timer.setEventHandler {
+				if handle.isCancelled { watch.end(.failure(EdlExportError.cancelled)) }
+				if watch.ticksWithoutSample() >= Int(patience / tick) { watch.end(.failure(EdlExportError.stalled(patience))) }
+			}
+			timer.resume()
+			Task.detached {
+				do { try await work(watch); watch.end(.success(())) } catch { watch.end(.failure(error)) }
+			}
+		}
+	}
+
+	var isOver: Bool { lock.withLock { ended } }
+
+	/// Writes one sample; nil when the try is over. So nothing writes any more after `end`, also not a thread that comes
+	/// back late from the reader.
+	func write(_ append: () -> Bool) -> Bool? {
+		lock.withLock {
+			guard !ended else { return nil }
+			quietTicks = 0
+			return append()
+		}
+	}
+
+	private func ticksWithoutSample() -> Int {
+		lock.withLock {
+			quietTicks += 1
+			return quietTicks
+		}
+	}
+
+	private func end(_ result: Result<Void, Error>) {
+		let waiting = lock.withLock {
+			ended = true
+			defer { continuation = nil }
+			return continuation
+		}
+		waiting?.resume(with: result)
+	}
+}
+
+/// The progress of an export never goes back, also not when it starts again.
+private final class ForwardProgress: @unchecked Sendable {
+	private let lock = NSLock()
+	private var highest = 0.0
+	private let report: @Sendable (Double) -> Void
+	init(_ report: @escaping @Sendable (Double) -> Void) { self.report = report }
+	func callAsFunction(_ fraction: Double) {
+		let isNew = lock.withLock {
+			guard fraction > highest else { return false }
+			highest = fraction
+			return true
+		}
+		if isNew { report(fraction) }
+	}
+}
+
 public enum EdlExporter {
+	/// How many seconds without a picture or a sound end the first and the second try.
+	nonisolated(unsafe) static var patience = [10.0, 20.0]
+	/// For `verify-export-pipeline`: runs before each picture is read (the number of the try, the number of the picture).
+	nonisolated(unsafe) static var beforePicture: ((Int, Int) -> Void)?
+
 	public static func export(
 		edl: EdlDocument,
 		overlayFrames: [PrerenderedOverlayFrame] = [],
@@ -93,6 +179,66 @@ public enum EdlExporter {
 			resolveAssetURL: resolveAssetURL,
 			overlayFrames: overlayFrames
 		)
+		defer { for file in built.temporaryFiles { try? FileManager.default.removeItem(at: file) } }
+		let totalSeconds = EdlTime.cmTime(ticks: built.totalDurationTicks, ticksPerSecond: edl.meta.ticksPerSecond).seconds
+		let progress = onProgress.map { ForwardProgress($0) }
+
+		// A try that stops starts again one time by itself. Each try has its own reader and writer and its own file.
+		for (index, seconds) in patience.enumerated() {
+			do {
+				try await writeFilm(
+					edl: edl, built: built, videoComposition: videoComposition, outputURL: outputURL, totalSeconds: totalSeconds,
+					handle: handle, attempt: index, patience: seconds, onProgress: { progress?($0) }
+				)
+				break
+			} catch EdlExportError.stalled(let seconds) where index + 1 < patience.count {
+				print("[kneecap-export] no picture for \(seconds) s, starting again")
+			}
+		}
+
+		progress?(0.98)
+
+		// --- Output integrity check (plan M9 item 7): re-probe rather than
+		// trust our own success path. ---
+		let probed: ProbedMedia
+		do {
+			probed = try await MediaProbe.probe(url: outputURL)
+		} catch {
+			throw EdlExportError.integrityCheckFailed("re-probe threw: \(error)")
+		}
+		guard probed.kind == "video" else {
+			throw EdlExportError.integrityCheckFailed("re-probed kind was \"\(probed.kind)\", expected \"video\"")
+		}
+		let expectedMicros = Int64((totalSeconds * 1_000_000).rounded())
+		let toleranceMicros: Int64 = 300_000 // 0.3s — GOP/encoder rounding slack, not a silent-corruption mask
+		guard abs(probed.durationMicros - expectedMicros) <= toleranceMicros else {
+			throw EdlExportError.integrityCheckFailed(
+				"re-probed duration \(probed.durationMicros)µs is outside tolerance of expected \(expectedMicros)µs"
+			)
+		}
+
+		progress?(1.0)
+		return EdlExportResult(
+			outputURL: outputURL,
+			durationMicros: probed.durationMicros,
+			width: probed.width,
+			height: probed.height,
+			hasAudio: probed.hasAudio
+		)
+	}
+
+	/// One try: reads the composed pictures and the mixed sound, and writes the film.
+	private static func writeFilm(
+		edl: EdlDocument,
+		built: BuiltComposition,
+		videoComposition: AVVideoComposition,
+		outputURL: URL,
+		totalSeconds: Double,
+		handle: EdlExportHandle,
+		attempt: Int,
+		patience: Double,
+		onProgress: @escaping @Sendable (Double) -> Void
+	) async throws {
 		let composition = built.composition
 
 		if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -232,8 +378,6 @@ public enum EdlExporter {
 		}
 		writer.startSession(atSourceTime: .zero)
 
-		let totalSeconds = EdlTime.cmTime(ticks: built.totalDurationTicks, ticksPerSecond: edl.meta.ticksPerSecond).seconds
-
 		do {
 			// CONCURRENTLY, not sequentially — unlike `ProxyTranscoder`'s
 			// plain `AVAssetReaderTrackOutput`s (which really can be
@@ -250,50 +394,47 @@ public enum EdlExporter {
 			// serviced roughly together; a `TaskGroup` running both drain
 			// loops at once is the fix, and is also the more standard
 			// AVFoundation multi-track transcode shape.
-			try await withThrowingTaskGroup(of: Void.self) { group in
-				group.addTask {
-					try await runPhase(
-						reader: reader,
-						readerOutput: videoOutput,
-						writer: writer,
-						writerInput: videoWriterInput,
-						handle: handle,
-						queueLabel: "app.kneecap.export.video",
-						progressWeight: 0.9,
-						totalSeconds: totalSeconds,
-						onProgress: onProgress
-					)
-				}
-				if let audioOutput, let audioWriterInput {
+			try await ExportWatch.run(patience: patience, handle: handle) { watch in
+				try await withThrowingTaskGroup(of: Void.self) { group in
 					group.addTask {
 						try await runPhase(
 							reader: reader,
-							readerOutput: audioOutput,
+							readerOutput: videoOutput,
 							writer: writer,
-							writerInput: audioWriterInput,
-							isAudio: true,
-							handle: handle,
-							queueLabel: "app.kneecap.export.audio",
-							progressWeight: nil,
+							writerInput: videoWriterInput,
+							beforeRead: { beforePicture?(attempt, $0) },
+							watch: watch,
+							queueLabel: "app.kneecap.export.video",
+							progressWeight: 0.9,
 							totalSeconds: totalSeconds,
-							onProgress: nil
+							onProgress: onProgress
 						)
 					}
+					if let audioOutput, let audioWriterInput {
+						group.addTask {
+							try await runPhase(
+								reader: reader,
+								readerOutput: audioOutput,
+								writer: writer,
+								writerInput: audioWriterInput,
+								isAudio: true,
+								watch: watch,
+								queueLabel: "app.kneecap.export.audio",
+								progressWeight: nil,
+								totalSeconds: totalSeconds,
+								onProgress: nil
+							)
+						}
+					}
+					try await group.waitForAll()
 				}
-				try await group.waitForAll()
 			}
 		} catch {
-			reader.cancelReading()
+			// Not on this thread: when the reader hangs, its own cancel can wait too.
+			DispatchQueue.global(qos: .utility).async { reader.cancelReading() }
 			writer.cancelWriting()
 			try? FileManager.default.removeItem(at: outputURL)
 			throw error
-		}
-
-		if handle.isCancelled {
-			reader.cancelReading()
-			writer.cancelWriting()
-			try? FileManager.default.removeItem(at: outputURL)
-			throw EdlExportError.cancelled
 		}
 
 		limiterStateLock.lock()
@@ -307,36 +448,6 @@ public enum EdlExporter {
 			try? FileManager.default.removeItem(at: outputURL)
 			throw EdlExportError.writerFailed(writer.error.map { describe($0) } ?? "writer ended in status \(writer.status.rawValue)")
 		}
-
-		onProgress?(0.98)
-
-		// --- Output integrity check (plan M9 item 7): re-probe rather than
-		// trust our own success path. ---
-		let probed: ProbedMedia
-		do {
-			probed = try await MediaProbe.probe(url: outputURL)
-		} catch {
-			throw EdlExportError.integrityCheckFailed("re-probe threw: \(error)")
-		}
-		guard probed.kind == "video" else {
-			throw EdlExportError.integrityCheckFailed("re-probed kind was \"\(probed.kind)\", expected \"video\"")
-		}
-		let expectedMicros = Int64((totalSeconds * 1_000_000).rounded())
-		let toleranceMicros: Int64 = 300_000 // 0.3s — GOP/encoder rounding slack, not a silent-corruption mask
-		guard abs(probed.durationMicros - expectedMicros) <= toleranceMicros else {
-			throw EdlExportError.integrityCheckFailed(
-				"re-probed duration \(probed.durationMicros)µs is outside tolerance of expected \(expectedMicros)µs"
-			)
-		}
-
-		onProgress?(1.0)
-		return EdlExportResult(
-			outputURL: outputURL,
-			durationMicros: probed.durationMicros,
-			width: probed.width,
-			height: probed.height,
-			hasAudio: probed.hasAudio
-		)
 	}
 
 	/// Error text with its domain and code, plus the underlying code when
@@ -528,23 +639,29 @@ public enum EdlExporter {
 		writer: AVAssetWriter,
 		writerInput: AVAssetWriterInput,
 		isAudio: Bool = false,
-		handle: EdlExportHandle,
+		beforeRead: ((Int) -> Void)? = nil,
+		watch: ExportWatch,
 		queueLabel: String,
 		progressWeight: Double?,
 		totalSeconds: Double,
 		onProgress: (@Sendable (Double) -> Void)?
 	) async throws {
+		var count = 0
 		try await WriterFeed.run(
 			writerInput, of: writer, label: queueLabel,
-			stopped: { handle.isCancelled },
+			stopped: { watch.isOver },
 			broken: { EdlExportError.writerFailed(describe(writer.error)) }
 		) {
+			beforeRead?(count)
+			count += 1
 			guard reader.status == .reading, let sampleBuffer = readerOutput.copyNextSampleBuffer() else {
+				if watch.isOver { return false }
 				if reader.status == .failed { throw EdlExportError.readerFailed(describe(reader.error)) }
 				return false
 			}
 			if isAudio { softLimit(sampleBuffer: sampleBuffer) }
-			guard writerInput.append(sampleBuffer) else {
+			guard let written = watch.write({ writerInput.append(sampleBuffer) }) else { return false }
+			guard written else {
 				throw EdlExportError.writerFailed("append failed: \(describe(writer.error))")
 			}
 			if let progressWeight, totalSeconds > 0 {
