@@ -409,7 +409,8 @@ export function EditorShell({ className, onBack, bootstrap, topBarExtra, importF
 	const isEmpty = scene !== null && isVideoEmpty(scene.tracks);
 	/** An empty video would be a black film. */
 	const openExport = () => (isEmpty ? setNeedsContent(true) : setActiveSheet("export"));
-	const notice = chromeNotice ?? (needsContent && isEmpty ? "This video is empty. Add text, a photo or a video first." : null);
+	// Not over an open sheet: it lay on the button "Add text".
+	const notice = chromeNotice ?? (needsContent && isEmpty && !activeSheet ? "This video is empty. Add text, a photo or a video first." : null);
 
 	return (
 		<div
