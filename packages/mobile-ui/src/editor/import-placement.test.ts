@@ -705,6 +705,24 @@ test("trim at the start: the zoom of the clip and of a text stays on the same pi
 	expect(keys()).toEqual([[[1, 3]], [[0, 2], [1, 3]]]);
 });
 
+test("a clip that ends before its first zoom keyframe keeps the zoom: split, trim at the end", async () => {
+	const editor = EditorCore.getInstance();
+	await pickFilms({ lengths: [6] });
+	const zoom = { "transform.scaleX": { keys: [[2, 2], [4, 3]].map(([seconds, value]) => ({ id: `key-${seconds}`, time: mediaTimeFromSeconds({ seconds }), value, segmentToNext: "linear" as const, tangentMode: "auto" as const })) } };
+	const { tracks } = editor.scenes.getActiveScene();
+	editor.timeline.updateTracks({ ...tracks, main: { ...tracks.main, elements: tracks.main.elements.map((e) => ({ ...e, animations: zoom })) } });
+	const keys = () =>
+		editor.scenes.getActiveScene().tracks.main.elements.map(({ animations }) =>
+			JSON.parse(JSON.stringify(animations ?? {}))["transform.scaleX"]?.keys.map(({ time, value }: { time: number; value: number }) => [time / SECOND, value]),
+		);
+	putLineAt(1);
+	splitAtPlayhead({ editor, ref: { trackId: "main", elementId: editor.scenes.getActiveScene().tracks.main.elements[0].id } });
+	expect(keys()).toEqual([[[1, 2]], [[1, 2], [3, 3]]]);
+	editor.command.undo();
+	trim(0, "end", 1);
+	expect(keys()).toEqual([[[1, 2]]]);
+});
+
 test("drag: each thing goes with its clip, and a text over a cut ends where the clips do not follow each other any more", async () => {
 	await pickFilms({ lengths: [2, 4, 5] });
 	putBeside({
